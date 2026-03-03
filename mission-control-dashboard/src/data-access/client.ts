@@ -1,112 +1,228 @@
 import { seedActivities, seedAgents, seedBlockers, seedKpis, seedProjects, seedTasks } from '../data'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
-import type { Activity, TaskStatus } from '../models'
+import type { Activity, Blocker, Project, Task, TaskStatus } from '../models'
 import type { DashboardData, DashboardDataSource } from './types'
 
 const provider = (import.meta.env.VITE_DATA_PROVIDER as string | undefined)?.toLowerCase() || 'openclaw'
 
-const ocBaseUrl = import.meta.env.VITE_OPENCLAW_BASE_URL as string | undefined
-const ocToken = import.meta.env.VITE_OPENCLAW_TOKEN as string | undefined
+const ocBaseUrl = (import.meta.env.VITE_OPENCLAW_BASE_URL as string | undefined) || 'http://127.0.0.1:18789'
+const ocToolsPath = (import.meta.env.VITE_OPENCLAW_TOOLS_PATH as string | undefined) || '/tools/invoke'
 
-async function ocFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  if (!ocBaseUrl) throw new Error('OpenClaw provider selected but VITE_OPENCLAW_BASE_URL is missing')
-  const res = await fetch(`${ocBaseUrl}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(ocToken ? { Authorization: `Bearer ${ocToken}` } : {}),
-      ...(init?.headers ?? {})
+// Intentionally NOT VITE_ prefixed. Should be injected by BFF/proxy in production.
+const gatewayToken = (globalThis as any).__OPENCLAW_GATEWAY_TOKEN__ as string | undefined
+
+type InvokeBody = { tool: string; args?: Record<string, any> }
+
+function unwrapToolResult<T>(raw: any): T {
+  if (raw == null) return raw as T
+  if (raw.result != null) return raw.result as T
+  if (raw.data != null) return raw.data as T
+  return raw as T
+}
+
+async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (gatewayToken) headers.Authorization = `Bearer ${gatewayToken}`
+
+  const res = await fetch(`${ocBaseUrl}${ocToolsPath}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ tool, args } satisfies InvokeBody)
+  })
+
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('OpenClaw auth error (401/403). Provide gateway token via secure proxy/session.')
+    }
+    if (res.status === 404) {
+      throw new Error(`OpenClaw invoke path not found: ${ocToolsPath}`)
+    }
+    if (res.status === 429) {
+      throw new Error('OpenClaw rate limited (429). Retry with backoff.')
+    }
+    throw new Error(`OpenClaw API error ${res.status}`)
+  }
+
+  const json = await res.json()
+  return unwrapToolResult<T>(json)
+}
+
+function asArray<T>(v: any): T[] {
+  if (Array.isArray(v)) return v as T[]
+  if (Array.isArray(v?.messages)) return v.messages as T[]
+  if (Array.isArray(v?.sessions)) return v.sessions as T[]
+  if (Array.isArray(v?.items)) return v.items as T[]
+  return []
+}
+
+function deriveTasksAndBlockersFromMessages(messages: any[]): { tasks: Task[]; blockers: Blocker[]; activities: Activity[] } {
+  const tasks: Task[] = []
+  const blockers: Blocker[] = []
+  const activities: Activity[] = []
+
+  const nowIso = new Date().toISOString()
+
+  messages.forEach((m, idx) => {
+    const text = String(m?.content ?? m?.text ?? m?.message ?? '').trim()
+    if (!text) return
+    const ts = m?.timestamp ?? m?.createdAt ?? nowIso
+
+    activities.push({
+      id: `act-${idx}-${ts}`,
+      actor: String(m?.author ?? m?.sender ?? m?.username ?? 'openclaw'),
+      action: 'Message',
+      context: text.slice(0, 140),
+      at: ts,
+      level: /blocked|error|fail/i.test(text) ? 'warn' : 'info'
+    })
+
+    if (/\bSTART\b/i.test(text) || /in progress/i.test(text)) {
+      tasks.push({
+        id: `task-${idx}`,
+        title: text.slice(0, 72),
+        projectId: 'p2',
+        assignee: String(m?.author ?? 'agent'),
+        status: 'In Progress',
+        priority: 'P1',
+        dueAt: nowIso,
+        slaMinutes: 180,
+        createdAt: ts,
+        updatedAt: ts
+      })
+    }
+
+    if (/\bDONE\b/i.test(text)) {
+      tasks.push({
+        id: `task-done-${idx}`,
+        title: text.slice(0, 72),
+        projectId: 'p2',
+        assignee: String(m?.author ?? 'agent'),
+        status: 'Done',
+        priority: 'P2',
+        dueAt: nowIso,
+        slaMinutes: 180,
+        createdAt: ts,
+        updatedAt: ts
+      })
+    }
+
+    if (/\bBLOCKED\b/i.test(text)) {
+      blockers.push({
+        id: `blk-${idx}`,
+        title: text.slice(0, 96),
+        severity: 'High',
+        owner: String(m?.author ?? 'unknown'),
+        openedAt: ts,
+        projectId: 'p2',
+        resolved: false
+      })
     }
   })
-  if (!res.ok) throw new Error(`OpenClaw API ${res.status} at ${path}`)
-  return res.json() as Promise<T>
+
+  return { tasks, blockers, activities }
 }
 
 class OpenClawDataSource implements DashboardDataSource {
   readonly name = 'openclaw' as const
 
   async listDashboardData(): Promise<DashboardData> {
-    const [projects, tasks, agents, blockers, activities, kpis] = await Promise.all([
-      ocFetch<any[]>('/api/mission-control/projects'),
-      ocFetch<any[]>('/api/mission-control/tasks'),
-      ocFetch<any[]>('/api/mission-control/agents'),
-      ocFetch<any[]>('/api/mission-control/blockers'),
-      ocFetch<any[]>('/api/mission-control/activities'),
-      ocFetch<any[]>('/api/mission-control/kpis')
+    const [sessionsRaw, coderMessagesRaw, pinsRaw] = await Promise.all([
+      ocInvoke<any>('sessions_list', { kinds: ['group', 'direct'], limit: 100, messageLimit: 1 }),
+      ocInvoke<any>('message', {
+        channel: 'discord',
+        action: 'read',
+        target: 'channel:1476954160376315975',
+        limit: 80
+      }),
+      ocInvoke<any>('message', {
+        channel: 'discord',
+        action: 'list-pins',
+        target: 'channel:1476954160376315975'
+      })
     ])
 
-    return {
-      projects: projects.map((p) => ({
-        id: String(p.id),
-        name: p.name,
-        owner: p.owner,
-        status: p.status,
-        progressPct: Number(p.progressPct ?? p.progress_pct ?? 0),
-        targetDate: p.targetDate ?? p.target_date ?? ''
-      })),
-      tasks: tasks.map((t) => ({
-        id: String(t.id),
-        title: t.title,
-        projectId: String(t.projectId ?? t.project_id),
-        assignee: t.assignee,
-        status: t.status,
-        priority: t.priority,
-        dueAt: t.dueAt ?? t.due_at,
-        slaMinutes: Number(t.slaMinutes ?? t.sla_minutes ?? 120),
-        createdAt: t.createdAt ?? t.created_at,
-        updatedAt: t.updatedAt ?? t.updated_at
-      })),
-      agents: agents.map((a) => ({
-        id: String(a.id),
-        name: a.name,
-        state: a.state,
-        queueDepth: Number(a.queueDepth ?? a.queue_depth ?? 0),
-        successRatePct: Number(a.successRatePct ?? a.success_rate_pct ?? 0),
-        heartbeatAt: a.heartbeatAt ?? a.heartbeat_at
-      })),
-      blockers: blockers.map((b) => ({
-        id: String(b.id),
-        title: b.title,
-        severity: b.severity,
-        owner: b.owner,
-        openedAt: b.openedAt ?? b.opened_at,
-        projectId: b.projectId ?? b.project_id,
-        resolved: Boolean(b.resolved)
-      })),
-      activities: activities.map((a) => ({
-        id: String(a.id),
-        actor: a.actor,
-        action: a.action,
-        context: a.context,
-        at: a.at,
-        level: a.level
-      })),
-      kpis: kpis.map((k) => ({
-        id: String(k.id),
-        label: k.label,
-        value: Number(k.value ?? 0),
-        unit: k.unit,
-        trend: k.trend,
-        target: k.target == null ? undefined : Number(k.target)
+    const sessions = asArray<any>(sessionsRaw)
+    const messages = asArray<any>(coderMessagesRaw)
+    const pins = asArray<any>(pinsRaw)
+
+    const derived = deriveTasksAndBlockersFromMessages(messages)
+
+    const projects: Project[] = seedProjects.map((p) => {
+      if (p.id !== 'p2') return p
+      return {
+        ...p,
+        progressPct: Math.min(98, 35 + derived.tasks.filter((t) => t.status === 'Done').length * 8)
+      }
+    })
+
+    const agents = sessions.length
+      ? sessions.slice(0, 30).map((s: any, i: number) => ({
+          id: String(s.key ?? s.sessionId ?? `s-${i}`),
+          name: String(s.displayName ?? s.key ?? `agent-${i}`),
+          state: s.abortedLastRun ? 'Blocked' : 'Running',
+          queueDepth: Number(s.contextTokens ? Math.round(Number(s.contextTokens) / 50000) : 1),
+          successRatePct: s.abortedLastRun ? 70 : 92,
+          heartbeatAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : new Date().toISOString()
+        }))
+      : seedAgents
+
+    const blockers = [
+      ...derived.blockers,
+      ...pins.slice(0, 5).map((p: any, i: number) => ({
+        id: `pin-${i}`,
+        title: `Pinned: ${String(p?.content ?? p?.text ?? 'in-progress checkpoint').slice(0, 80)}`,
+        severity: 'Medium' as const,
+        owner: String(p?.author ?? 'manager'),
+        openedAt: p?.timestamp ?? new Date().toISOString(),
+        projectId: 'p2',
+        resolved: false
       }))
+    ]
+
+    const doneCount = derived.tasks.filter((t) => t.status === 'Done').length
+    const blockedCount = blockers.filter((b) => !b.resolved).length
+
+    const kpis = [
+      { id: 'k1', label: 'Live Sessions', value: agents.length, trend: 'up' as const, target: 8 },
+      { id: 'k2', label: 'Open Blockers', value: blockedCount, trend: blockedCount > 2 ? 'up' : 'flat' as const, target: 0 },
+      { id: 'k3', label: 'Done Updates', value: doneCount, trend: 'up' as const, target: 10 },
+      { id: 'k4', label: 'Recent Activity', value: derived.activities.length, trend: 'flat' as const, target: 50 }
+    ]
+
+    return {
+      projects,
+      tasks: derived.tasks.length ? derived.tasks : seedTasks,
+      agents,
+      blockers: blockers.length ? blockers : seedBlockers,
+      activities: derived.activities.length ? derived.activities : seedActivities,
+      kpis
     }
   }
 
   async updateTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
-    await ocFetch(`/api/mission-control/tasks/${taskId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status })
+    await ocInvoke('message', {
+      channel: 'discord',
+      action: 'send',
+      target: 'channel:1476954160376315975',
+      message: `TASK_UPDATE id=${taskId} status=${status}`
     })
   }
 
   async resolveBlocker(blockerId: string): Promise<void> {
-    await ocFetch(`/api/mission-control/blockers/${blockerId}/resolve`, { method: 'POST' })
+    await ocInvoke('message', {
+      channel: 'discord',
+      action: 'send',
+      target: 'channel:1476954160376315975',
+      message: `BLOCKER_RESOLVED id=${blockerId}`
+    })
   }
 
   async appendActivity(input: Omit<Activity, 'id' | 'at'> & { at?: string }): Promise<void> {
-    await ocFetch('/api/mission-control/activities', {
-      method: 'POST',
-      body: JSON.stringify({ ...input, at: input.at ?? new Date().toISOString() })
+    await ocInvoke('message', {
+      channel: 'discord',
+      action: 'send',
+      target: 'channel:1476954160376315975',
+      message: `ACTIVITY actor=${input.actor} action=${input.action} context=${input.context}`
     })
   }
 }
