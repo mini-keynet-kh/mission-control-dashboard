@@ -7,9 +7,8 @@ const provider = (import.meta.env.VITE_DATA_PROVIDER as string | undefined)?.toL
 
 const ocBaseUrl = (import.meta.env.VITE_OPENCLAW_BASE_URL as string | undefined) || 'http://127.0.0.1:18789'
 const ocToolsPath = (import.meta.env.VITE_OPENCLAW_TOOLS_PATH as string | undefined) || '/tools/invoke'
-
-// Intentionally NOT VITE_ prefixed. Should be injected by BFF/proxy in production.
-const gatewayToken = (globalThis as any).__OPENCLAW_GATEWAY_TOKEN__ as string | undefined
+const ocProxyPath = (import.meta.env.VITE_OPENCLAW_PROXY_PATH as string | undefined) || '/api/openclaw/invoke'
+const ocDirect = (import.meta.env.VITE_OPENCLAW_DIRECT as string | undefined) === 'true'
 
 type InvokeBody = { tool: string; args?: Record<string, any> }
 
@@ -21,12 +20,10 @@ function unwrapToolResult<T>(raw: any): T {
 }
 
 async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (gatewayToken) headers.Authorization = `Bearer ${gatewayToken}`
-
-  const res = await fetch(`${ocBaseUrl}${ocToolsPath}`, {
+  const endpoint = ocDirect ? `${ocBaseUrl}${ocToolsPath}` : ocProxyPath
+  const res = await fetch(endpoint, {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ tool, args } satisfies InvokeBody)
   })
 
@@ -35,7 +32,7 @@ async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promis
       throw new Error('OpenClaw auth error (401/403). Provide gateway token via secure proxy/session.')
     }
     if (res.status === 404) {
-      throw new Error(`OpenClaw invoke path not found: ${ocToolsPath}`)
+      throw new Error(`OpenClaw invoke path not found: ${endpoint}`)
     }
     if (res.status === 429) {
       throw new Error('OpenClaw rate limited (429). Retry with backoff.')
