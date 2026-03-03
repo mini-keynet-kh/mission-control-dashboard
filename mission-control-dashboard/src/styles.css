@@ -6,28 +6,63 @@
   --text: #e8ecff;
   --muted: #96a3c7;
   --accent: #58c4ff;
+  --ok: #58d68d;
+  --warn: #f6c760;
+  --danger: #ff7a7a;
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; font-family: 'Avenir Next', 'Segoe UI', sans-serif; background: radial-gradient(circle at 20% 0%, #1c2742, #0c101a 55%); color: var(--text); }
+body { margin: 0; font-family: Inter, 'Segoe UI', sans-serif; background: radial-gradient(circle at 20% 0%, #1c2742, #0c101a 55%); color: var(--text); }
+button { background: #1b2338; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
 
 .shell { display: grid; grid-template-columns: 260px 1fr; min-height: 100vh; }
 .nav { border-right: 1px solid var(--line); padding: 24px 16px; background: rgba(8, 13, 24, 0.75); backdrop-filter: blur(8px); }
 .nav h1 { margin: 0; font-size: 1.45rem; letter-spacing: 0.02em; }
 .caption { margin: 6px 0 18px; color: var(--muted); font-size: 0.85rem; }
 .nav nav { display: flex; flex-direction: column; gap: 8px; }
-.nav button { background: transparent; border: 1px solid var(--line); color: var(--text); padding: 10px 12px; border-radius: 12px; text-align: left; cursor: pointer; }
+.nav button { background: transparent; border: 1px solid var(--line); text-align: left; padding: 10px 12px; }
 .nav button:hover, .nav button.active { border-color: var(--accent); background: rgba(88, 196, 255, 0.12); }
 
-.content { padding: 28px; }
+.content { padding: 24px; }
 header h2 { margin-top: 0; font-size: 1.7rem; }
-.grid.two { display: grid; grid-template-columns: repeat(2, minmax(220px, 1fr)); gap: 16px; }
-.panel { background: var(--bg-soft); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
-.panel h3 { margin: 0 0 12px; }
-.panel ul { margin: 0; padding-left: 18px; color: var(--muted); display: grid; gap: 8px; }
 
-@media (max-width: 900px) {
+.panel { background: var(--bg-soft); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.panel h3 { margin: 0; }
+
+.grid.two { display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); gap: 16px; }
+.tight { margin: 0; padding-left: 18px; display: grid; gap: 8px; color: var(--muted); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.pill { display: inline-block; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; border-radius: 999px; padding: 3px 8px; border: 1px solid transparent; }
+.pill.ok { color: #0b1a0f; background: var(--ok); }
+.pill.warning, .pill.warn { color: #201500; background: var(--warn); }
+.pill.critical, .pill.danger { color: #2c0707; background: var(--danger); }
+.pill.info { color: #00192b; background: var(--accent); }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 10px 8px; }
+th { color: var(--muted); font-weight: 600; }
+
+.board { display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 12px; }
+.column { background: #11182a; border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 240px; }
+.column h4 { margin: 4px 0 10px; }
+.card { background: #1a2238; border: 1px solid #2f3a59; border-radius: 10px; padding: 10px; display: grid; gap: 6px; margin-bottom: 8px; }
+.card small { color: var(--muted); }
+.sla.ok { color: var(--ok); }
+.sla.warn { color: var(--warn); }
+.sla.danger { color: var(--danger); }
+
+.kpi-list { display: grid; gap: 10px; }
+.kpi-row { display: grid; gap: 8px; }
+.kpi-row > div:first-child { display: flex; justify-content: space-between; color: var(--muted); }
+.bar { height: 10px; border-radius: 999px; background: #222c45; overflow: hidden; }
+.bar i { display: block; height: 100%; background: linear-gradient(90deg, #58c4ff, #7be4a6); }
+
+@media (max-width: 980px) {
   .shell { grid-template-columns: 1fr; }
   .nav { border-right: 0; border-bottom: 1px solid var(--line); }
   .grid.two { grid-template-columns: 1fr; }
+  .board { grid-template-columns: 1fr; }
 }
