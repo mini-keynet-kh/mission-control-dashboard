@@ -1,4 +1,4 @@
-import type { Activity, AgentStatus, Blocker, KPI, Project, Task } from '../models'
+import type { Activity, AgentStatus, Blocker, KPI, Project, Task, TaskStatus } from '../models'
 
 export interface DashboardData {
   projects: Project[]
@@ -10,5 +10,9 @@ export interface DashboardData {
 }
 
 export interface DashboardDataSource {
+  readonly name: 'openclaw' | 'supabase' | 'mock'
   listDashboardData(): Promise<DashboardData>
+  updateTaskStatus(taskId: string, status: TaskStatus): Promise<void>
+  resolveBlocker(blockerId: string): Promise<void>
+  appendActivity(input: Omit<Activity, 'id' | 'at'> & { at?: string }): Promise<void>
 }

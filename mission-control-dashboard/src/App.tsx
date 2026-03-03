@@ -1,13 +1,6 @@
-import { useMemo, useState } from 'react'
-import {
-  seedActivities,
-  seedAgents,
-  seedBlockers,
-  seedKpis,
-  seedProjects,
-  seedSyncEvents,
-  seedTasks
-} from './data'
+import { useEffect, useMemo, useState } from 'react'
+import { seedSyncEvents } from './data'
+import { dataSource } from './data-access/client'
 import type { Activity, AlertItem, AgentStatus, Blocker, DiscordSyncEvent, KPI, Project, Task, TaskStatus } from './models'
 
 const sections = ['Overview', 'Projects', 'Agents', 'Tasks', 'KPIs', 'Blockers', 'Activity Log', 'Settings'] as const
@@ -46,14 +39,47 @@ function Panel({ title, right, children }: { title: string; right?: React.ReactN
 
 export default function App() {
   const [active, setActive] = useState<Section>('Overview')
-  const [projects, setProjects] = useState<Project[]>(seedProjects)
-  const [tasks, setTasks] = useState<Task[]>(seedTasks)
-  const [agents, setAgents] = useState<AgentStatus[]>(seedAgents)
-  const [blockers, setBlockers] = useState<Blocker[]>(seedBlockers)
-  const [activities, setActivities] = useState<Activity[]>(seedActivities)
-  const [kpis, setKpis] = useState<KPI[]>(seedKpis)
+  const [query, setQuery] = useState('')
+  const [projects, setProjects] = useState<Project[]>([])
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [agents, setAgents] = useState<AgentStatus[]>([])
+  const [blockers, setBlockers] = useState<Blocker[]>([])
+  const [activities, setActivities] = useState<Activity[]>([])
+  const [kpis, setKpis] = useState<KPI[]>([])
   const [syncEvents, setSyncEvents] = useState<DiscordSyncEvent[]>(seedSyncEvents)
   const [syncEnabled, setSyncEnabled] = useState(true)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+
+    const load = async () => {
+      try {
+        if (mounted) setLoading(true)
+        const data = await dataSource.listDashboardData()
+        if (!mounted) return
+        setProjects(data.projects)
+        setTasks(data.tasks)
+        setAgents(data.agents)
+        setBlockers(data.blockers)
+        setActivities(data.activities)
+        setKpis(data.kpis)
+        setError(null)
+      } catch (e: any) {
+        if (mounted) setError(e?.message ?? 'Failed to load provider data')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+
+    load()
+    const id = window.setInterval(load, 30000)
+    return () => {
+      mounted = false
+      window.clearInterval(id)
+    }
+  }, [])
 
   const alerts = useMemo<AlertItem[]>(() => {
     const list: AlertItem[] = []
@@ -111,48 +137,82 @@ export default function App() {
     return list.slice(0, 8)
   }, [agents, blockers, syncEnabled, tasks])
 
+  const q = query.trim().toLowerCase()
+  const filteredProjects = useMemo(
+    () => (!q ? projects : projects.filter((p) => `${p.name} ${p.owner} ${p.status}`.toLowerCase().includes(q))),
+    [projects, q]
+  )
+  const filteredTasks = useMemo(
+    () =>
+      !q
+        ? tasks
+        : tasks.filter((t) => `${t.title} ${t.assignee} ${t.status} ${t.priority}`.toLowerCase().includes(q)),
+    [tasks, q]
+  )
+  const filteredBlockers = useMemo(
+    () => (!q ? blockers : blockers.filter((b) => `${b.title} ${b.owner} ${b.severity}`.toLowerCase().includes(q))),
+    [blockers, q]
+  )
+  const filteredActivities = useMemo(
+    () => (!q ? activities : activities.filter((a) => `${a.actor} ${a.action} ${a.context}`.toLowerCase().includes(q))),
+    [activities, q]
+  )
+
   const taskBuckets = useMemo(() => {
     const map: Record<TaskStatus, Task[]> = { Todo: [], 'In Progress': [], Review: [], Done: [] }
-    tasks.forEach((t) => map[t.status].push(t))
+    filteredTasks.forEach((t) => map[t.status].push(t))
     return map
-  }, [tasks])
+  }, [filteredTasks])
 
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? id
 
-  const moveTask = (taskId: string, next: TaskStatus) => {
+  const moveTask = async (taskId: string, next: TaskStatus) => {
+    const changed = tasks.find((t) => t.id === taskId)
     setTasks((prev) =>
       prev.map((t) => (t.id === taskId ? { ...t, status: next, updatedAt: new Date().toISOString() } : t))
     )
-    const changed = tasks.find((t) => t.id === taskId)
-    if (changed) {
-      setActivities((prev) => [
+
+    if (!changed) return
+
+    setActivities((prev) => [
+      {
+        id: `ac-${Date.now()}`,
+        actor: 'Task Board',
+        action: 'Moved',
+        context: `${changed.title} -> ${next}`,
+        at: new Date().toISOString(),
+        level: 'info'
+      },
+      ...prev
+    ].slice(0, 40))
+
+    try {
+      await dataSource.updateTaskStatus(taskId, next)
+      await dataSource.appendActivity({
+        actor: 'Task Board',
+        action: 'Moved',
+        context: `${changed.title} -> ${next}`,
+        level: 'info'
+      })
+    } catch (e: any) {
+      setError(e?.message ?? 'Failed to update task status')
+    }
+
+    if (syncEnabled) {
+      setSyncEvents((prev) => [
         {
-          id: `ac-${Date.now()}`,
-          actor: 'Task Board',
-          action: 'Moved',
-          context: `${changed.title} -> ${next}`,
-          at: new Date().toISOString(),
-          level: 'info'
+          id: `sx-${Date.now()}`,
+          channel: '#coder',
+          kind: 'task_update',
+          payload: `${changed.title} moved to ${next}`,
+          syncedAt: new Date().toISOString()
         },
         ...prev
-      ].slice(0, 40))
-
-      if (syncEnabled) {
-        setSyncEvents((prev) => [
-          {
-            id: `sx-${Date.now()}`,
-            channel: '#coder',
-            kind: 'task_update',
-            payload: `${changed.title} moved to ${next}`,
-            syncedAt: new Date().toISOString()
-          },
-          ...prev
-        ].slice(0, 30))
-      }
+      ].slice(0, 30))
     }
   }
 
-  const resolveBlocker = (id: string) => {
+  const resolveBlocker = async (id: string) => {
     const target = blockers.find((b) => b.id === id)
     setBlockers((prev) => prev.map((b) => (b.id === id ? { ...b, resolved: true } : b)))
     if (target) {
@@ -167,6 +227,17 @@ export default function App() {
         },
         ...prev
       ].slice(0, 40))
+      try {
+        await dataSource.resolveBlocker(id)
+        await dataSource.appendActivity({
+          actor: 'Alert Engine',
+          action: 'Resolved',
+          context: `Blocker closed: ${target.title}`,
+          level: 'info'
+        })
+      } catch (e: any) {
+        setError(e?.message ?? 'Failed to resolve blocker')
+      }
     }
   }
 
@@ -220,7 +291,7 @@ export default function App() {
 
             <Panel title="Project Health">
               <ul>
-                {projects.map((p) => (
+                {filteredProjects.map((p) => (
                   <li key={p.id}>
                     {p.name} — <strong>{p.status}</strong> ({p.progressPct}% complete)
                   </li>
@@ -251,7 +322,7 @@ export default function App() {
                 <tr><th>Name</th><th>Owner</th><th>Status</th><th>Progress</th><th>Target</th></tr>
               </thead>
               <tbody>
-                {projects.map((p) => (
+                {filteredProjects.map((p) => (
                   <tr key={p.id}><td>{p.name}</td><td>{p.owner}</td><td>{p.status}</td><td>{p.progressPct}%</td><td>{p.targetDate}</td></tr>
                 ))}
               </tbody>
@@ -324,7 +395,7 @@ export default function App() {
         return (
           <Panel title="Blocker Module">
             <ul className="tight">
-              {blockers.map((b) => (
+              {filteredBlockers.map((b) => (
                 <li key={b.id}>
                   <span className={`pill ${b.severity === 'Critical' ? 'critical' : 'warning'}`}>{b.severity}</span>{' '}
                   {b.title} · owner {b.owner} · {b.resolved ? 'resolved' : 'open'}
@@ -339,7 +410,7 @@ export default function App() {
         return (
           <Panel title="Activity Module">
             <ul className="tight">
-              {activities.map((a) => (
+              {filteredActivities.map((a) => (
                 <li key={a.id}>
                   <span className={`pill ${a.level === 'error' ? 'critical' : a.level === 'warn' ? 'warning' : 'ok'}`}>{a.level.toUpperCase()}</span>{' '}
                   {a.actor} {a.action} — {a.context} <em>({fmtAgo(a.at)})</em>
@@ -377,9 +448,22 @@ export default function App() {
         </nav>
       </aside>
       <section className="content">
-        <header>
+        <header className="topbar">
           <h2>{active}</h2>
+          <div className="toolbar">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Quick search projects/tasks/alerts..."
+            />
+            <span className="chip">provider: {dataSource.name}</span>
+            <span className="chip">{tasks.length} tasks</span>
+            <span className="chip">{alerts.length} alerts</span>
+            <span className="chip">{blockers.filter((b) => !b.resolved).length} open blockers</span>
+          </div>
         </header>
+        {loading && <p className="banner info">Loading live data…</p>}
+        {error && <p className="banner error">{error}</p>}
         {body}
       </section>
     </main>
