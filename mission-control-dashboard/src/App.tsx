@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { seedSyncEvents } from './data'
 import { dataSource } from './data-access/client'
 import type { Activity, AlertItem, AgentStatus, Blocker, DiscordSyncEvent, KPI, Project, Task, TaskStatus } from './models'
@@ -40,6 +40,8 @@ function Panel({ title, right, children }: { title: string; right?: React.ReactN
 export default function App() {
   const [active, setActive] = useState<Section>('Overview')
   const [query, setQuery] = useState('')
+  const [denseMode, setDenseMode] = useState(false)
+  const searchRef = useRef<HTMLInputElement | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [agents, setAgents] = useState<AgentStatus[]>([])
@@ -79,6 +81,19 @@ export default function App() {
       mounted = false
       window.clearInterval(id)
     }
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+        e.preventDefault()
+        searchRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
   const alerts = useMemo<AlertItem[]>(() => {
@@ -137,7 +152,8 @@ export default function App() {
     return list.slice(0, 8)
   }, [agents, blockers, syncEnabled, tasks])
 
-  const q = query.trim().toLowerCase()
+  const deferredQuery = useDeferredValue(query)
+  const q = deferredQuery.trim().toLowerCase()
   const filteredProjects = useMemo(
     () => (!q ? projects : projects.filter((p) => `${p.name} ${p.owner} ${p.status}`.toLowerCase().includes(q))),
     [projects, q]
@@ -435,7 +451,7 @@ export default function App() {
   }, [active, agents, alerts, blockers, activities, kpis, projects, syncEnabled, syncEvents, taskBuckets, tasks])
 
   return (
-    <main className="shell">
+    <main className={`shell ${denseMode ? 'dense' : ''}`}>
       <aside className="nav">
         <h1>Mission Control</h1>
         <p className="caption">Phase B/C — functional + ops</p>
@@ -452,17 +468,28 @@ export default function App() {
           <h2>{active}</h2>
           <div className="toolbar">
             <input
+              ref={searchRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Quick search projects/tasks/alerts..."
+              placeholder="Quick search projects/tasks/alerts... (press /)"
             />
+            <button onClick={() => setDenseMode((v) => !v)}>{denseMode ? 'Comfort mode' : 'Dense mode'}</button>
             <span className="chip">provider: {dataSource.name}</span>
             <span className="chip">{tasks.length} tasks</span>
             <span className="chip">{alerts.length} alerts</span>
             <span className="chip">{blockers.filter((b) => !b.resolved).length} open blockers</span>
           </div>
         </header>
-        {loading && <p className="banner info">Loading live data…</p>}
+        {loading && (
+          <div className="skeleton-wrap" aria-live="polite" aria-busy="true">
+            <p className="banner info">Loading live data…</p>
+            <div className="skeleton-grid">
+              <div className="skeleton" />
+              <div className="skeleton" />
+              <div className="skeleton" />
+            </div>
+          </div>
+        )}
         {error && <p className="banner error">{error}</p>}
         {body}
       </section>
