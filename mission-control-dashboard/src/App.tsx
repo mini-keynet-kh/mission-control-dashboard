@@ -29,6 +29,7 @@ const AGENT_TOOL_CONFIG_PREVIEW: Record<string, string> = {
   'main': 'claude-sonnet-4-6 · thinking: adaptive',
   'ops-monitor': 'default · thinking: off',
   'growth-lab': 'default · thinking: adaptive',
+  'leng': 'default · role: reviewer',
 }
 
 const fmtAgo = (iso: string) => {
@@ -681,7 +682,7 @@ export default function App() {
         )
 
       case 'Agents': {
-        const ACC_AGENT_KEYS = ['build-forge', 'main', 'ops-monitor', 'growth-lab']
+        const ACC_AGENT_KEYS = ['build-forge', 'main', 'ops-monitor', 'growth-lab', 'leng']
         const DETAIL_TABS = ['Summary', 'Workspace Docs', 'Skills', 'Tools & Config', 'Runtime Health', 'Timeline'] as const
 
         if (selectedAgent && agentDetail) {

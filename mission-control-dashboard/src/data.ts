@@ -69,6 +69,11 @@ export const seedAgents: AgentStatus[] = [
     id: 'a4', name: '🌱 growth-lab', state: 'Idle', queueDepth: 0, successRatePct: 85,
     heartbeatAt: at(60), currentTask: undefined, slaState: 'unknown',
     channelOwnership: ['#growth-lab']
+  },
+  {
+    id: 'a5', name: '🔍 leng (reviewer)', state: 'Idle', queueDepth: 0, successRatePct: 100,
+    heartbeatAt: at(5), currentTask: 'Peer review — P0-gateway-v2', slaState: 'on-time',
+    channelOwnership: ['#coder']
   }
 ]
 

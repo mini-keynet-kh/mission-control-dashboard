@@ -16,6 +16,9 @@ import { TEAM_REGISTRY_STATIC } from './team-registry'
 const WORKSPACE_BASE = '/Users/ipheas/.openclaw/workspaces'
 
 const AGENT_SKILLS: Record<string, AgentSkill[]> = {
+  'leng': [
+    { name: 'discord', version: '1.0.0', location: '/opt/homebrew/lib/node_modules/openclaw/skills/discord', flags: ['active'] },
+  ],
   'build-forge': [
     { name: 'coding-agent', version: '1.2.0', location: `${WORKSPACE_BASE}/heng/skills/coding-agent`, flags: ['active', 'pinned'] },
     { name: 'discord', version: '1.0.0', location: `${WORKSPACE_BASE}/heng/skills/discord`, flags: ['active'] },
@@ -37,6 +40,12 @@ const AGENT_SKILLS: Record<string, AgentSkill[]> = {
 }
 
 const AGENT_TOOL_CONFIG: Record<string, AgentToolConfig> = {
+  'leng': {
+    allowed: ['message', 'sessions_list', 'session_status'],
+    denied: ['exec', 'Write', 'Edit', 'sessions_spawn'],
+    channelBindings: { '#coder': 'channel:1476954160376315975' },
+    thinkingMode: 'off',
+  },
   'build-forge': {
     allowed: ['Read', 'Write', 'Edit', 'exec', 'process', 'web_search', 'web_fetch', 'browser', 'message', 'sessions_list', 'sessions_spawn', 'session_status'],
     denied: ['canvas'],
@@ -74,6 +83,10 @@ const AGENT_TOOL_CONFIG: Record<string, AgentToolConfig> = {
 }
 
 const AGENT_DOCS: Record<string, AgentWorkspaceDocs> = {
+  'leng': {
+    agentsMd: `# AGENTS.md — leng\nPeer reviewer. Reviews REVIEW_REQUEST packets, issues PASS/CHANGES_REQUIRED verdicts.`,
+    heartbeatMd: `# HEARTBEAT.md — leng\nMonitor #coder for REVIEW_REQUEST tags. Respond with verdict within SLA.`,
+  },
   'build-forge': {
     agentsMd: `# AGENTS.md — build-forge\nPrimary coding agent. Ships features, posts proof, ≤15 min SLA.`,
     memoryMd: `# MEMORY.md — build-forge\nActive work: Mission Control Dashboard (Next.js 14), Resort Tracker.`,

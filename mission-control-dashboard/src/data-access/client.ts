@@ -323,6 +323,7 @@ class OpenClawDataSource implements DashboardDataSource {
         'main': '🎯 main (manager)',
         'ops-monitor': '📡 ops-monitor',
         'growth-lab': '🌱 growth-lab',
+        'leng': '🔍 leng (reviewer)',
       }
       return {
         id: String(s.sessionId ?? s.key ?? `s-${i}`),
@@ -424,7 +425,13 @@ class OpenClawDataSource implements DashboardDataSource {
     return {
       projects,
       tasks: allTasks.length ? allTasks.slice(0, 60) : seedTasks,
-      agents: agents.length ? agents : seedAgents,
+      // Safe merge: always include all seed agents; live data enriches by id match
+      agents: (() => {
+        if (!agents.length) return seedAgents
+        const liveIds = new Set(agents.map((a) => a.id))
+        const missing = seedAgents.filter((s) => !agents.some((a) => a.name === s.name))
+        return [...agents, ...missing.filter((m) => !agents.some((a) => a.name === m.name))]
+      })(),
       blockers: enrichedBlockers,
       activities: allActivities.length ? allActivities.slice(0, 80) : seedActivities,
       kpis,

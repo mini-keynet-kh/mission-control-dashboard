@@ -52,10 +52,22 @@ export const TEAM_REGISTRY_STATIC: Omit<TeamMember, 'status' | 'lastCheckpoint' 
     toolProfile: ['web_search', 'web_fetch', 'browser', 'message'],
     escalationPath: 'main (manager)',
   },
+  {
+    id: 'leng',
+    name: '🔍 leng (reviewer)',
+    agentKey: 'leng',
+    role: 'analyst' as const,
+    roleLabel: 'Peer Reviewer',
+    workspacePath: '/Users/ipheas/.openclaw/workspaces/leng',
+    ownedChannels: ['#coder'],
+    toolProfile: ['review', 'discord', 'message'],
+    escalationPath: 'main (manager)',
+  },
 ]
 
 /**
  * Merge static registry with live agent session data.
+ * Safe merge: static entries are always present; live data enriches but never removes.
  */
 export function buildTeamRegistry(liveAgents: AgentStatus[]): TeamMember[] {
   return TEAM_REGISTRY_STATIC.map((static_) => {
