@@ -3,6 +3,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { hardenedFetch, cacheSet, cacheGet, circuitSnapshot } from '../lib/fetch-hardening'
 import { gateway } from '../lib/gateway'
 import type { PollClass } from '../lib/gateway'
+import { isLiveOnlyMode } from '../lib/event-router'
 import type { Activity, BlockerAge, Blocker, Milestone, PortfolioHealth, Project, Task, TaskStatus } from '../models'
 import type { DashboardData, DashboardDataSource } from './types'
 
@@ -424,16 +425,18 @@ class OpenClawDataSource implements DashboardDataSource {
 
     return {
       projects,
-      tasks: allTasks.length ? allTasks.slice(0, 60) : seedTasks,
-      // Safe merge: always include all seed agents; live data enriches by id match
+      tasks: allTasks.length ? allTasks.slice(0, 60) : (isLiveOnlyMode() ? [] : seedTasks),
+      // Safe merge: in live-only mode, never fall back to seed data
       agents: (() => {
-        if (!agents.length) return seedAgents
-        const liveIds = new Set(agents.map((a) => a.id))
+        const liveOnly = isLiveOnlyMode()
+        if (!agents.length) return liveOnly ? [] : seedAgents
+        if (liveOnly) return agents
+        // Dev/mock: merge seed agents not present in live response
         const missing = seedAgents.filter((s) => !agents.some((a) => a.name === s.name))
-        return [...agents, ...missing.filter((m) => !agents.some((a) => a.name === m.name))]
+        return [...agents, ...missing]
       })(),
       blockers: enrichedBlockers,
-      activities: allActivities.length ? allActivities.slice(0, 80) : seedActivities,
+      activities: allActivities.length ? allActivities.slice(0, 80) : (isLiveOnlyMode() ? [] : seedActivities),
       kpis,
       milestones: seedMilestones,
       portfolioHealth,
@@ -545,9 +548,12 @@ class MockDataSource implements DashboardDataSource {
   async appendActivity(): Promise<void> {}
 }
 
+// Live-only mode: force OpenClaw regardless of env flag
 export const dataSource: DashboardDataSource =
-  provider === 'mock'
-    ? new MockDataSource()
-    : provider === 'supabase' && isSupabaseConfigured
-      ? new SupabaseDataSource()
-      : new OpenClawDataSource()
+  isLiveOnlyMode()
+    ? new OpenClawDataSource()
+    : provider === 'mock'
+      ? new MockDataSource()
+      : provider === 'supabase' && isSupabaseConfigured
+        ? new SupabaseDataSource()
+        : new OpenClawDataSource()

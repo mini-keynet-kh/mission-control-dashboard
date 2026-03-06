@@ -5,6 +5,8 @@ import { dataSource, liveStats, DISCORD_CHANNELS } from './data-access/client'
 import { runRules, DEFAULT_RULES } from './lib/rules-engine'
 import { buildTeamRegistry } from './lib/team-registry'
 import { buildAgentDetail, buildDependencyGraph, runPolicyChecks } from './lib/agent-control'
+import { checkGate, isReviewPending, routeToReview, announceDone, isLiveOnlyMode } from './lib/event-router'
+import type { GateResult } from './lib/event-router'
 import { buildHeartbeatMonitor, fmtElapsed } from './lib/heartbeat-monitor'
 import { MISSION } from './lib/mission'
 import { activitiesToTimeline, groupByDate, filterTimeline, KIND_ICONS, KIND_COLORS } from './lib/timeline'
@@ -338,10 +340,13 @@ export default function App() {
       setError(`Proof required before moving "${changed.title.slice(0, 40)}" to Peer Review. Enter proof below the task card.`)
       return
     }
-    // P4: Review gate — require reviewer PASS before Approved
-    if (next === 'Approved' && !changed.reviewRecord) {
-      setError(`Reviewer PASS required before Approved. Use the review action on the task card.`)
-      return
+    // Gate Engine: hard block Approved → Done without PASS verdict
+    if (next === 'Done') {
+      const gate: GateResult = checkGate(changed, 'Done')
+      if (!gate.allowed) {
+        setError(`🚫 GATE BLOCKED: ${gate.reason}${gate.requiredAction ? ` — ${gate.requiredAction}` : ''}`)
+        return
+      }
     }
     const now = new Date().toISOString()
     // Attach proof artifact if provided
@@ -359,7 +364,19 @@ export default function App() {
       context: `${changed.title.slice(0, 55)} [${changed.status} → ${next}]`,
       at: now, level: 'info' as const
     }, ...prev].slice(0, 80))
-    try { await dataSource.updateTaskStatus(taskId, next) } catch (e: any) { setError(e?.message ?? 'Failed to update task') }
+    try {
+      await dataSource.updateTaskStatus(taskId, next)
+      // Event Router: auto-post review request when task reaches Approved
+      if (next === 'Approved') {
+        routeToReview(changed).catch(() => {/* non-blocking */})
+      }
+      // Event Router: announce DONE to #coder when fully closed
+      if (next === 'Done' && changed.reviewRecord) {
+        announceDone(changed, changed.reviewRecord.reviewer, {
+          commitHash: changed.proofArtifact?.url,
+        }).catch(() => {/* non-blocking */})
+      }
+    } catch (e: any) { setError(e?.message ?? 'Failed to update task') }
   }
 
   const resolveBlocker = async (id: string) => {
@@ -944,6 +961,9 @@ export default function App() {
                               <button className="review-fail" onClick={() => submitReview(t.id, 'CHANGES_REQUIRED')}>↩ CHANGES</button>
                             </div>
                           </div>
+                        )}
+                        {isReviewPending(t) && (
+                          <small className="review-badge warn">⏳ REVIEW_PENDING — awaiting leng PASS</small>
                         )}
                         {t.reviewRecord && (
                           <small className={`review-badge ${t.reviewRecord.action === 'PASS' ? 'ok' : 'warn'}`}>
@@ -1635,6 +1655,11 @@ export default function App() {
             <div className="skeleton-grid">
               <div className="skeleton" /><div className="skeleton" /><div className="skeleton" />
             </div>
+          </div>
+        )}
+        {isLiveOnlyMode() && (
+          <div className="banner live-only">
+            🔴 Live-only mode — seed/static data disabled. All data from OpenClaw runtime.
           </div>
         )}
         {rateLimited && (

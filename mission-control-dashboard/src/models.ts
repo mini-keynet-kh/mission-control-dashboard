@@ -15,15 +15,22 @@ export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3'
 export type BlockerAge = 'fresh' | 'warning' | 'critical'
 
 // P2: Transition guard map
+// Gate Engine: the ONLY path to Done is Approved → Done.
+// No direct In Progress → Done. No Review → Done. Approved requires leng PASS verdict.
 export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   'Backlog':     ['Todo'],
   'Todo':        ['In Progress', 'Backlog'],
-  'In Progress': ['Peer Review', 'Blocked', 'Todo'],
+  'In Progress': ['Peer Review', 'Blocked', 'Todo'],   // NO direct → Done
   'Peer Review': ['Review', 'In Progress'],
-  'Review':      ['Approved', 'In Progress', 'Blocked'],
-  'Approved':    ['Done', 'Review'],
+  'Review':      ['Approved', 'In Progress', 'Blocked'], // NO direct → Done
+  'Approved':    ['Done'],                               // only valid final path; guarded by PASS verdict
   'Done':        [],
   'Blocked':     ['In Progress', 'Backlog'],
+}
+
+/** Tasks that require a reviewer PASS verdict before final transition */
+export const REQUIRES_REVIEW_PASS: Partial<Record<TaskStatus, TaskStatus>> = {
+  'Approved': 'Done',    // Approved → Done requires reviewRecord.action === 'PASS'
 }
 
 // P4: Proof & Review gates

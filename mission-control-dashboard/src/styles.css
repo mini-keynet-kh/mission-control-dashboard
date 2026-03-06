@@ -255,6 +255,7 @@ small { font-size: 0.78rem; }
 .transition-btn:hover { border-color: var(--accent); background: rgba(88,196,255,.1); }
 
 /* === Rate-limit UX === */
+.banner.live-only { background: rgba(255,122,122,.08); border: 1px solid rgba(255,122,122,.25); border-radius: 8px; padding: 6px 14px; color: var(--danger); font-size: 0.8rem; font-weight: 600; letter-spacing: 0.02em; }
 .banner.stale { background: rgba(88,196,255,.06); border: 1px solid rgba(88,196,255,.2); border-radius: 8px; padding: 7px 14px; color: var(--accent); font-size: 0.82rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .banner.degraded .rl-sub { font-size: 0.72rem; color: var(--muted); flex-basis: 100%; }
 .gw-status-badge { font-size: 0.7rem; color: var(--muted); padding: 2px 0; }
