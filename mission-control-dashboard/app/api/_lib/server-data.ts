@@ -73,6 +73,42 @@ function msgActor(m: any) { return String(m?.author ?? m?.sender ?? m?.username 
 
 export { ocInvoke, asArray, msgText, msgActor, cacheGet, cacheSet, DISCORD_CHANNELS }
 
+/** Fetch raw sessions list from OpenClaw */
+export async function fetchSessions(cacheTtlMs = 15_000): Promise<any[]> {
+  const result = await ocInvoke<any>('sessions_list', { kinds: ['group', 'direct', 'other'], limit: 100, messageLimit: 1 }, cacheTtlMs)
+  return result.data ? asArray(result.data) : []
+}
+
+/** Transform sessions into AgentStatus-shaped objects */
+export function sessionsToAgents(sessions: any[]): any[] {
+  const agentMap = new Map<string, any>()
+  for (const s of sessions) {
+    const key = String(s.key ?? '')
+    if (!key.startsWith('agent:')) continue
+    const name = parseAgentName(key)
+    const existing = agentMap.get(name)
+    if (!existing || (s.updatedAt ?? 0) > (existing.updatedAt ?? 0)) agentMap.set(name, s)
+  }
+  return Array.from(agentMap.entries()).map(([name, s], i) => ({
+    id: `a${i + 1}`,
+    name,
+    state: s.active ? 'Running' : 'Idle',
+    queueDepth: 0,
+    successRatePct: 0,
+    heartbeatAt: s.updatedAt ?? new Date().toISOString(),
+    slaState: 'unknown',
+    channelOwnership: [],
+  }))
+}
+
+/** Fetch messages from a named channel (e.g. '#coder') */
+export async function fetchChannelMessages(channelName: string, limit = 30): Promise<any[]> {
+  const target = DISCORD_CHANNELS[channelName]
+  if (!target) return []
+  const result = await fetchChannel(target, limit)
+  return result.data ? asArray(result.data) : []
+}
+
 /** Parse agent name from session key */
 export function parseAgentName(key: string): string {
   return key.replace(/^agent:/, '').split(':')[0] ?? key

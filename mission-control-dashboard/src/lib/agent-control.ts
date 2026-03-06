@@ -15,7 +15,7 @@ import { TEAM_REGISTRY_STATIC } from './team-registry'
 
 const WORKSPACE_BASE = '/Users/ipheas/.openclaw/workspaces'
 
-const AGENT_SKILLS: Record<string, AgentSkill[]> = {
+export const AGENT_SKILLS: Record<string, AgentSkill[]> = {
   'leng': [
     { name: 'discord', version: '1.0.0', location: '/opt/homebrew/lib/node_modules/openclaw/skills/discord', flags: ['active'] },
   ],
@@ -39,7 +39,7 @@ const AGENT_SKILLS: Record<string, AgentSkill[]> = {
   ],
 }
 
-const AGENT_TOOL_CONFIG: Record<string, AgentToolConfig> = {
+export const AGENT_TOOL_CONFIG: Record<string, AgentToolConfig> = {
   'leng': {
     allowed: ['message', 'sessions_list', 'session_status'],
     denied: ['exec', 'Write', 'Edit', 'sessions_spawn'],
@@ -82,7 +82,7 @@ const AGENT_TOOL_CONFIG: Record<string, AgentToolConfig> = {
   },
 }
 
-const AGENT_DOCS: Record<string, AgentWorkspaceDocs> = {
+export const AGENT_DOCS: Record<string, AgentWorkspaceDocs> = {
   'leng': {
     agentsMd: `# AGENTS.md — leng\nPeer reviewer. Reviews REVIEW_REQUEST packets, issues PASS/CHANGES_REQUIRED verdicts.`,
     heartbeatMd: `# HEARTBEAT.md — leng\nMonitor #coder for REVIEW_REQUEST tags. Respond with verdict within SLA.`,
