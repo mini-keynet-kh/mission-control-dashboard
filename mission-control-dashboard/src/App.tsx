@@ -1454,22 +1454,30 @@ export default function App() {
                   <li><label>Cache misses</label><span className="pill info">{gatewaySnap.totalMisses}</span></li>
                 </ul>
                 <div style={{ marginTop: 12 }}>
-                  <table className="dep-table" style={{ fontSize: '0.75rem' }}>
-                    <thead><tr><th>Key</th><th>Class</th><th>Circuit</th><th>Fail</th><th>Stale</th><th>In-flight</th><th>Next backoff</th></tr></thead>
+                  <table className="dep-table" style={{ fontSize: '0.72rem' }}>
+                    <thead><tr><th>Endpoint</th><th>Class</th><th>Circuit</th><th>Fail↑</th><th>Pass✓</th><th>Stale</th><th>In-flight</th><th>Backoff</th><th>Last OK</th></tr></thead>
                     <tbody>
                       {gatewaySnap.keys.map((k) => (
                         <tr key={k.key}>
-                          <td style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={k.key}>{k.key.replace('oc:', '').slice(0, 30)}</td>
+                          <td style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={k.key}>{k.key.replace('oc:', '').split(':')[0]}</td>
                           <td><span className={`pill ${k.pollClass === 'critical' ? 'danger' : k.pollClass === 'heavy' ? 'warning' : 'info'}`}>{k.pollClass}</span></td>
                           <td><span className={`pill ${k.circuitState === 'CLOSED' ? 'ok' : k.circuitState === 'OPEN' ? 'danger' : 'warning'}`}>{k.circuitState}</span></td>
-                          <td>{k.failStreak}</td>
+                          <td className={k.failStreak > 0 ? 'danger' : ''}>{k.failStreak}</td>
+                          <td className={k.successStreak > 0 ? 'ok' : ''}>{k.successStreak}/3</td>
                           <td>{k.stale ? '⚠️' : '✅'}</td>
                           <td>{k.inFlight ? '⏳' : '—'}</td>
                           <td>{k.nextBackoffMs > 0 ? `${Math.round(k.nextBackoffMs / 1000)}s` : '—'}</td>
+                          <td className="muted" style={{ whiteSpace: 'nowrap' }}>{k.lastSuccessAt ? fmtAgo(k.lastSuccessAt) : '—'}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                  <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap', fontSize: '0.75rem', color: 'var(--muted)' }}>
+                    <span>In-flight: <strong>{gatewaySnap.inFlightCount}/8</strong></span>
+                    <span>Hits: <strong className="ok">{gatewaySnap.totalHits}</strong></span>
+                    <span>Misses: <strong>{gatewaySnap.totalMisses}</strong></span>
+                    <span>Hit rate: <strong>{gatewaySnap.totalHits + gatewaySnap.totalMisses > 0 ? Math.round(gatewaySnap.totalHits / (gatewaySnap.totalHits + gatewaySnap.totalMisses) * 100) : 0}%</strong></span>
+                  </div>
                 </div>
               </Panel>
             )}
@@ -1547,6 +1555,7 @@ export default function App() {
           </div>
           {lastSuccess && <div className="last-refreshed">Last OK: {fmtAgo(lastSuccess)}</div>}
           {!lastSuccess && lastRefreshed && <div className="last-refreshed">Updated {fmtAgo(lastRefreshed)}</div>}
+          {gatewaySnap && <div className="gw-status-badge" title={`Circuit: ${gatewaySnap.openCircuits} open · In-flight: ${gatewaySnap.inFlightCount}/8`}>GW: <span className={gatewaySnap.status === 'healthy' ? 'ok' : gatewaySnap.status === 'recovering' ? 'warn' : 'danger'}>{gatewaySnap.status}</span></div>}
         </div>
       </aside>
 
@@ -1581,13 +1590,18 @@ export default function App() {
         )}
         {!rateLimited && staleData && (
           <div className="banner stale">
-            📦 Stale cache served — live data temporarily unavailable. Auto-refreshing.
-            {circuitOpenCount > 0 && <span className="circuit-badge">🔌 {circuitOpenCount} endpoint{circuitOpenCount > 1 ? 's' : ''} paused (circuit open)</span>}
+            <span>📦 Stale cache — live data temporarily unavailable. Auto-refreshing.</span>
+            {gatewaySnap && gatewaySnap.affectedEndpoints.length > 0 && (
+              <span className="circuit-badge">
+                🔌 {gatewaySnap.affectedEndpoints.length} endpoint{gatewaySnap.affectedEndpoints.length > 1 ? 's' : ''} affected: {gatewaySnap.affectedEndpoints.map((e) => e.replace('oc:', '').split(':')[0]).join(', ')}
+              </span>
+            )}
           </div>
         )}
-        {!rateLimited && !staleData && circuitOpenCount > 0 && (
+        {!rateLimited && !staleData && circuitOpenCount > 0 && gatewaySnap && (
           <div className="banner degraded">
-            ⚡ Degraded mode — {circuitOpenCount} non-critical endpoint{circuitOpenCount > 1 ? 's' : ''} circuit-paused. Core data live. Auto-reopens on recovery.
+            <span>⚡ Degraded — {circuitOpenCount} endpoint{circuitOpenCount > 1 ? 's' : ''} circuit-OPEN: <em>{gatewaySnap.affectedEndpoints.map((e) => e.replace('oc:', '').split(':')[0]).join(', ')}</em></span>
+            <span className="rl-sub">Core status lane alive. Non-core serving stale cache. Gradual recovery: {3} successes needed to reopen.</span>
           </div>
         )}
         {!rateLimited && error && <p className="banner error">⚠️ {error}</p>}

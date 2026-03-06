@@ -256,6 +256,11 @@ small { font-size: 0.78rem; }
 
 /* === Rate-limit UX === */
 .banner.stale { background: rgba(88,196,255,.06); border: 1px solid rgba(88,196,255,.2); border-radius: 8px; padding: 7px 14px; color: var(--accent); font-size: 0.82rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.banner.degraded .rl-sub { font-size: 0.72rem; color: var(--muted); flex-basis: 100%; }
+.gw-status-badge { font-size: 0.7rem; color: var(--muted); padding: 2px 0; }
+.gw-status-badge .ok { color: var(--ok); }
+.gw-status-badge .warn { color: var(--warn); }
+.gw-status-badge .danger { color: var(--danger); }
 .banner.degraded { background: rgba(246,199,96,.07); border: 1px solid rgba(246,199,96,.25); border-radius: 8px; padding: 7px 14px; color: var(--warn); font-size: 0.82rem; }
 .circuit-badge { font-size: 0.72rem; background: rgba(88,196,255,.12); border: 1px solid rgba(88,196,255,.25); border-radius: 8px; padding: 2px 8px; }
 /* Acceptance tests */
