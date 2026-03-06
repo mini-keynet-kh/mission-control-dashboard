@@ -4,6 +4,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { dataSource, liveStats, DISCORD_CHANNELS } from './data-access/client'
 import { runRules, DEFAULT_RULES } from './lib/rules-engine'
 import { buildTeamRegistry } from './lib/team-registry'
+import { buildAgentDetail, buildDependencyGraph, runPolicyChecks } from './lib/agent-control'
 import { buildHeartbeatMonitor, fmtElapsed } from './lib/heartbeat-monitor'
 import { MISSION } from './lib/mission'
 import { activitiesToTimeline, groupByDate, filterTimeline, KIND_ICONS, KIND_COLORS } from './lib/timeline'
@@ -11,13 +12,20 @@ import { deriveNotifications, buildManagerSummary } from './lib/notifications'
 import { createPollingState, nextPollInterval, POLL_NORMAL_MS, circuitSnapshot } from './lib/fetch-hardening'
 import { runAllTests } from './lib/acceptance-tests'
 import type { TestResult } from './lib/acceptance-tests'
-import type { Activity, AlertItem, AgentStatus, Blocker, DiscordSyncEvent, KPI, Milestone, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
+import type { Activity, AgentDetail, AlertItem, AgentStatus, Blocker, DependencyEdge, DiscordSyncEvent, KPI, Milestone, PolicyCheck, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
 import { TASK_TRANSITIONS, TASK_STATUS_ORDER } from './models'
 
-const sections = ['Overview', 'Projects', 'Agents', 'Tasks', 'KPIs', 'Blockers', 'Activity Log', 'Timeline', 'Team Registry', 'Notifications', 'Settings'] as const
+const sections = ['Overview', 'Projects', 'Agents', 'Tasks', 'KPIs', 'Blockers', 'Activity Log', 'Timeline', 'Team Registry', 'Notifications', 'Dependencies', 'Policy', 'Settings'] as const
 type Section = (typeof sections)[number]
 
 const REFRESH_INTERVAL = 30
+
+const AGENT_TOOL_CONFIG_PREVIEW: Record<string, string> = {
+  'build-forge': 'claude-sonnet-4-6 · thinking: adaptive',
+  'main': 'claude-sonnet-4-6 · thinking: adaptive',
+  'ops-monitor': 'default · thinking: off',
+  'growth-lab': 'default · thinking: adaptive',
+}
 
 const fmtAgo = (iso: string) => {
   const diffMin = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000))
@@ -107,6 +115,8 @@ export default function App() {
   const [timelineQuery, setTimelineQuery] = useState('')
   const [timelineKind, setTimelineKind] = useState<string>('all')
   const [timelineProject, setTimelineProject] = useState<string>('all')
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null)  // agentKey
+  const [agentDetailTab, setAgentDetailTab] = useState<number>(0)
   const [summaryPosted, setSummaryPosted] = useState(false)
   const [syncEvents, setSyncEvents] = useState<DiscordSyncEvent[]>([])
   const [syncEnabled, setSyncEnabled] = useState(true)
@@ -284,6 +294,17 @@ export default function App() {
     () => deriveNotifications(activities, tasks, blockers, agents),
     [activities, tasks, blockers, agents]
   )
+
+  const dependencyGraph = useMemo(() => buildDependencyGraph(blockers), [blockers])
+
+  const policyChecks = useMemo(() => runPolicyChecks(agents, activities, blockers), [agents, activities, blockers])
+
+  const policyFailCount = useMemo(() => policyChecks.filter((c) => c.status === 'fail').length, [policyChecks])
+
+  const agentDetail = useMemo((): AgentDetail | null => {
+    if (!selectedAgent) return null
+    return buildAgentDetail(selectedAgent, agents, activities)
+  }, [selectedAgent, agents, activities])
 
   const managerSummary = useMemo(
     () => buildManagerSummary(notifications, agents.length, blockers.filter((b) => !b.resolved).length, tasks.filter((t) => t.status === 'Done').length, health.score),
@@ -649,42 +670,210 @@ export default function App() {
           </Panel>
         )
 
-      case 'Agents':
-        return (
-          <Panel title="🤖 Agents — Live OpenClaw" right={
-            <div className="row">
-              <span className="pill ok">{runningAgents} running</span>
-              <span className="pill danger">{blockedAgents} blocked</span>
-              <span className="pill info">{agents.length} total</span>
-            </div>
-          }>
-            <div className="agent-grid">
-              {agents.map((a) => (
-                <div key={a.id} className={`agent-card ${a.state.toLowerCase()}`}>
-                  <div className="row">
-                    <div className="agent-name">{a.name}</div>
-                    <span className={`pill ${a.state === 'Running' ? 'ok' : a.state === 'Blocked' ? 'danger' : 'warning'}`}>{a.state}</span>
-                  </div>
-                  {a.currentTask && <div className="agent-current-task">↳ {a.currentTask.slice(0, 55)}</div>}
-                  <div className="agent-meta">
-                    <span>Queue: {a.queueDepth}</span>
-                    <span>SLA: <span className={a.slaState === 'on-time' ? 'ok' : 'danger'}>{a.slaState ?? 'unknown'}</span></span>
-                  </div>
-                  <div className="bar"><i style={{ width: `${a.successRatePct}%` }} /></div>
-                  <div className="agent-meta">
-                    <span>Success: {a.successRatePct}%</span>
-                    <span className="muted">♥ {fmtAgo(a.heartbeatAt)}</span>
-                  </div>
-                  {a.channelOwnership && a.channelOwnership.length > 0 && (
-                    <div className="channel-tags">
-                      {a.channelOwnership.map((ch) => <span key={ch} className="pill info">{ch}</span>)}
+      case 'Agents': {
+        const ACC_AGENT_KEYS = ['build-forge', 'main', 'ops-monitor', 'growth-lab']
+        const DETAIL_TABS = ['Summary', 'Workspace Docs', 'Skills', 'Tools & Config', 'Runtime Health', 'Timeline'] as const
+
+        if (selectedAgent && agentDetail) {
+          const { member, status, workspaceDocs, skills, toolConfig, runtimeHealth, timeline } = agentDetail
+          return (
+            <div className="acc-detail">
+              <div className="acc-detail-header">
+                <button onClick={() => { setSelectedAgent(null); setAgentDetailTab(0) }}>← Back</button>
+                <div className="acc-detail-title">
+                  <span className="acc-name">{member.name}</span>
+                  <span className={`pill ${status.state === 'Running' ? 'ok' : status.state === 'Blocked' ? 'danger' : 'warning'}`}>{status.state}</span>
+                  <span className="muted">{member.roleLabel}</span>
+                </div>
+              </div>
+              <div className="acc-tabs">
+                {DETAIL_TABS.map((t, i) => (
+                  <button key={t} className={`tab-btn ${agentDetailTab === i ? 'active' : ''}`} onClick={() => setAgentDetailTab(i)}>{t}</button>
+                ))}
+              </div>
+
+              {agentDetailTab === 0 && (
+                <div className="acc-tab-body grid two">
+                  <Panel title="Agent Summary">
+                    <ul className="settings-list">
+                      <li><label>Role</label><span>{member.roleLabel}</span></li>
+                      <li><label>State</label><span className={`pill ${status.state === 'Running' ? 'ok' : status.state === 'Blocked' ? 'danger' : 'warning'}`}>{status.state}</span></li>
+                      <li><label>Current task</label><span>{status.currentTask ?? member.currentTask ?? '—'}</span></li>
+                      <li><label>Workspace</label><code className="acc-path">{member.workspacePath}</code></li>
+                      <li><label>Escalation</label><span>{member.escalationPath}</span></li>
+                      <li><label>Heartbeat</label><span>{status.heartbeatAt ? fmtAgo(status.heartbeatAt) : '—'}</span></li>
+                      <li><label>SLA state</label><span className={`pill ${status.heartbeatSlaState === 'ok' ? 'ok' : status.heartbeatSlaState === 'at-risk' ? 'warning' : 'danger'}`}>{status.heartbeatSlaState ?? 'unknown'}</span></li>
+                      <li><label>Missed checkpoints</label><span>{status.missedCheckpoints ?? 0}</span></li>
+                      <li><label>Success rate</label><span>{status.successRatePct}%</span></li>
+                    </ul>
+                  </Panel>
+                  <Panel title="Owned Channels">
+                    <ul className="tight">
+                      {member.ownedChannels.map((ch) => <li key={ch} className="row"><span className="pill info">{ch}</span></li>)}
+                    </ul>
+                    <div style={{ marginTop: 12 }}>
+                      <div className="tag-row">{member.toolProfile.map((t) => <span key={t} className="tool-tag">{t}</span>)}</div>
                     </div>
+                  </Panel>
+                </div>
+              )}
+
+              {agentDetailTab === 1 && (
+                <div className="acc-tab-body">
+                  {(['agentsMd', 'memoryMd', 'heartbeatMd', 'operatingPlaybook'] as const).map((key) => {
+                    const labels: Record<string, string> = { agentsMd: 'AGENTS.md', memoryMd: 'MEMORY.md', heartbeatMd: 'HEARTBEAT.md', operatingPlaybook: 'OPERATING_PLAYBOOK.md' }
+                    const content = workspaceDocs[key]
+                    return content ? (
+                      <Panel key={key} title={`📄 ${labels[key]}`}>
+                        <pre className="doc-pre">{content}</pre>
+                      </Panel>
+                    ) : (
+                      <Panel key={key} title={`📄 ${labels[key]}`}><p className="muted">Not found</p></Panel>
+                    )
+                  })}
+                </div>
+              )}
+
+              {agentDetailTab === 2 && (
+                <div className="acc-tab-body">
+                  <Panel title={`🔌 Skills (${skills.length})`}>
+                    {skills.length === 0 ? <p className="muted">No skills registered</p> : (
+                      <div className="skill-grid">
+                        {skills.map((s) => (
+                          <div key={s.name} className="skill-card">
+                            <div className="row"><strong>{s.name}</strong><span className="pill info">v{s.version}</span></div>
+                            <code className="acc-path">{s.location}</code>
+                            <div className="tag-row">{s.flags.map((f) => <span key={f} className={`tool-tag ${f === 'deprecated' ? 'warn-tag' : ''}`}>{f}</span>)}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Panel>
+                </div>
+              )}
+
+              {agentDetailTab === 3 && (
+                <div className="acc-tab-body grid two">
+                  <Panel title="✅ Allowed Tools">
+                    <div className="tag-row">{toolConfig.allowed.map((t) => <span key={t} className="tool-tag ok-tag">{t}</span>)}</div>
+                  </Panel>
+                  <Panel title="🚫 Denied Tools">
+                    {toolConfig.denied.length === 0 ? <p className="muted">No restrictions</p>
+                      : <div className="tag-row">{toolConfig.denied.map((t) => <span key={t} className="tool-tag deny-tag">{t}</span>)}</div>}
+                  </Panel>
+                  <Panel title="📡 Channel Bindings">
+                    <ul className="tight">
+                      {Object.entries(toolConfig.channelBindings).map(([label, id]) => (
+                        <li key={label} className="row"><span className="pill info">{label}</span><code className="muted">{id}</code></li>
+                      ))}
+                    </ul>
+                  </Panel>
+                  <Panel title="⚙️ Runtime Config">
+                    <ul className="settings-list">
+                      <li><label>Model</label><span>{toolConfig.modelOverride ?? 'default'}</span></li>
+                      <li><label>Thinking</label><span>{toolConfig.thinkingMode ?? 'default'}</span></li>
+                    </ul>
+                  </Panel>
+                </div>
+              )}
+
+              {agentDetailTab === 4 && (
+                <div className="acc-tab-body">
+                  <Panel title={`🏥 Runtime Health — ACP: ${runtimeHealth.acpStatus.toUpperCase()}`} right={
+                    <span className={`pill ${runtimeHealth.acpStatus === 'healthy' ? 'ok' : runtimeHealth.acpStatus === 'degraded' ? 'warning' : 'danger'}`}>{runtimeHealth.acpStatus}</span>
+                  }>
+                    <ul className="settings-list">
+                      <li><label>Last success</label><span>{runtimeHealth.lastSuccessfulRun ? fmtAgo(runtimeHealth.lastSuccessfulRun) : '—'}</span></li>
+                      <li><label>Context tokens</label><span>{runtimeHealth.contextTokens ? `~${Math.round(runtimeHealth.contextTokens / 1000)}k` : '—'}</span></li>
+                      <li><label>Run count</label><span>{runtimeHealth.runCount ?? 0} activities</span></li>
+                      <li><label>Recent errors</label><span className={`pill ${runtimeHealth.recentErrors.length > 0 ? 'danger' : 'ok'}`}>{runtimeHealth.recentErrors.length}</span></li>
+                    </ul>
+                  </Panel>
+                  {runtimeHealth.recentErrors.length > 0 && (
+                    <Panel title="Recent Errors">
+                      <ul className="tight">
+                        {runtimeHealth.recentErrors.map((e, i) => (
+                          <li key={i} className="error-row">
+                            <span className="pill danger">{e.kind}</span>
+                            <span>{e.msg}</span>
+                            <em className="ts">{fmtAgo(e.ts)}</em>
+                          </li>
+                        ))}
+                      </ul>
+                    </Panel>
                   )}
                 </div>
-              ))}
+              )}
+
+              {agentDetailTab === 5 && (
+                <div className="acc-tab-body">
+                  <Panel title={`📋 Agent Timeline (${timeline.length} events)`}>
+                    {timeline.length === 0 ? <p className="muted">No timeline events</p> : (
+                      <ul className="tight acc-timeline">
+                        {timeline.map((e, i) => (
+                          <li key={i} className={`acc-tl-row tl-kind-${e.kind.toLowerCase()}`}>
+                            <span className={`pill ${e.kind === 'DONE' ? 'ok' : e.kind === 'BLOCKED' || e.kind === 'ERROR' ? 'danger' : e.kind === 'PROOF' ? 'info' : 'warning'}`}>{e.kind}</span>
+                            <span className="acc-tl-msg">{e.msg}</span>
+                            {e.proofUrl && <a href={e.proofUrl} target="_blank" rel="noreferrer" className="proof-link">🔗 proof</a>}
+                            <em className="ts">{fmtAgo(e.ts)}</em>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Panel>
+                </div>
+              )}
             </div>
-          </Panel>
+          )
+        }
+
+        // Overview grid
+        return (
+          <div className="acc-layout">
+            <div className="acc-header row">
+              <h3>🤖 Agent Control Center</h3>
+              <div className="row">
+                <span className="pill ok">{runningAgents} running</span>
+                <span className="pill danger">{blockedAgents} blocked</span>
+                <span className="pill info">{agents.length} total</span>
+              </div>
+            </div>
+            <div className="acc-grid">
+              {ACC_AGENT_KEYS.map((key) => {
+                const agent = agents.find((a) => a.name.toLowerCase().includes(key))
+                const member = teamRegistry.find((m) => m.agentKey === key)
+                if (!agent && !member) return null
+                const name = member?.name ?? agent?.name ?? key
+                const state = agent?.state ?? member?.status ?? 'Offline'
+                const hbEntry = heartbeatEntries.find((h) => h.agentName.toLowerCase().includes(key))
+                return (
+                  <div key={key} className={`acc-card state-${state.toLowerCase()}`} onClick={() => { setSelectedAgent(key); setAgentDetailTab(0) }}>
+                    <div className="acc-card-head">
+                      <div>
+                        <div className="acc-card-name">{name}</div>
+                        <div className="acc-card-role">{member?.roleLabel ?? 'Agent'}</div>
+                      </div>
+                      <span className={`pill ${state === 'Running' ? 'ok' : state === 'Blocked' ? 'danger' : 'warning'}`}>{state}</span>
+                    </div>
+                    <div className="acc-card-task">{agent?.currentTask ?? member?.currentTask ?? 'No active task'}</div>
+                    <div className="acc-card-meta">
+                      <span>♥ {agent?.heartbeatAt ? fmtAgo(agent.heartbeatAt) : '—'}</span>
+                      <span className={`pill ${hbEntry?.slaState === 'ok' ? 'ok' : hbEntry?.slaState === 'at-risk' ? 'warning' : 'danger'}`} style={{ fontSize: '0.7rem' }}>
+                        SLA: {hbEntry?.slaState ?? 'ok'}
+                      </span>
+                    </div>
+                    <div className="acc-card-path">{member?.workspacePath ?? '—'}</div>
+                    <div className="acc-card-model">{AGENT_TOOL_CONFIG_PREVIEW[key]}</div>
+                    <div className="acc-card-footer">
+                      <button onClick={(e) => { e.stopPropagation(); setSelectedAgent(key); setAgentDetailTab(0) }}>View Details →</button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
         )
+      }
 
       case 'Tasks':
         return (
@@ -954,6 +1143,122 @@ export default function App() {
         )
       }
 
+      case 'Dependencies': {
+        const SEV_COLOR: Record<string, string> = { Critical: 'danger', High: 'warning', Medium: 'info', Low: 'info' }
+        const AGE_COLOR: Record<string, string> = { critical: 'danger', warning: 'warning', fresh: 'ok' }
+        return (
+          <div className="dep-layout">
+            <Panel title={`🕸 Dependency Graph — ${dependencyGraph.length} active blocker edges`} right={
+              <span className={`pill ${dependencyGraph.filter((e) => e.ageState === 'critical').length > 0 ? 'danger' : 'ok'}`}>
+                {dependencyGraph.filter((e) => e.ageState === 'critical').length} critical
+              </span>
+            }>
+              {dependencyGraph.length === 0 ? (
+                <p className="muted">✅ No active cross-agent dependencies</p>
+              ) : (
+                <div className="dep-graph">
+                  {dependencyGraph.map((edge) => (
+                    <div key={edge.blockerId} className={`dep-edge age-${edge.ageState}`}>
+                      <div className="dep-edge-header">
+                        <span className="dep-from">{edge.from}</span>
+                        <span className="dep-arrow">→ blocked by →</span>
+                        <span className="dep-to">{edge.to}</span>
+                        <span className={`pill ${SEV_COLOR[edge.severity] ?? 'info'}`}>{edge.severity}</span>
+                        <span className={`pill ${AGE_COLOR[edge.ageState]}`}>{edge.ageH}h old</span>
+                      </div>
+                      <div className="dep-blocker-title">{edge.blockerTitle}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Panel>
+
+            <Panel title="📊 Dependency Matrix">
+              <div className="dep-matrix">
+                <table className="dep-table">
+                  <thead>
+                    <tr>
+                      <th>From</th>
+                      <th>Needs</th>
+                      <th>Blocker</th>
+                      <th>Age</th>
+                      <th>Severity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dependencyGraph.length === 0
+                      ? <tr><td colSpan={5} className="muted">No dependencies</td></tr>
+                      : dependencyGraph.map((e) => (
+                          <tr key={e.blockerId} className={`dep-row-${e.ageState}`}>
+                            <td><strong>{e.from}</strong></td>
+                            <td>{e.to}</td>
+                            <td>{e.blockerTitle.slice(0, 50)}</td>
+                            <td className={e.ageState === 'critical' ? 'danger' : e.ageState === 'warning' ? 'warn' : ''}>{e.ageH}h</td>
+                            <td><span className={`pill ${SEV_COLOR[e.severity] ?? 'info'}`}>{e.severity}</span></td>
+                          </tr>
+                        ))
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </Panel>
+          </div>
+        )
+      }
+
+      case 'Policy': {
+        const STATUS_ICON: Record<string, string> = { pass: '✅', warn: '⚠️', fail: '❌', unknown: '❓' }
+        const STATUS_COL: Record<string, string> = { pass: 'ok', warn: 'warning', fail: 'danger', unknown: 'info' }
+        const categories = ['docs', 'heartbeat', 'boundaries', 'tooling', 'workspace'] as const
+        const passCount = policyChecks.filter((c) => c.status === 'pass').length
+        const warnCount = policyChecks.filter((c) => c.status === 'warn').length
+        return (
+          <div className="policy-layout">
+            <Panel title="📋 Policy Conformance" right={
+              <div className="row">
+                <span className="pill ok">{passCount} pass</span>
+                <span className="pill warning">{warnCount} warn</span>
+                <span className="pill danger">{policyFailCount} fail</span>
+              </div>
+            }>
+              <div className="policy-summary-bar">
+                <div className="bar" style={{ height: 8, marginBottom: 12 }}>
+                  <i style={{ width: `${Math.round(passCount / policyChecks.length * 100)}%`, background: 'var(--ok)' }} />
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+                  <span className="muted">Score: {Math.round(passCount / policyChecks.length * 100)}% conformant</span>
+                  {policyFailCount === 0 && <span className="pill ok">✅ Fully compliant</span>}
+                </div>
+              </div>
+              {categories.map((cat) => {
+                const catChecks = policyChecks.filter((c) => c.category === cat)
+                if (catChecks.length === 0) return null
+                return (
+                  <div key={cat} className="policy-category">
+                    <div className="policy-cat-label">{cat.toUpperCase()}</div>
+                    <ul className="tight policy-list">
+                      {catChecks.map((c) => (
+                        <li key={c.id} className={`policy-row status-${c.status}`}>
+                          <span className="policy-icon">{STATUS_ICON[c.status]}</span>
+                          <div className="policy-content">
+                            <div className="row">
+                              <span className={`pill ${STATUS_COL[c.status]}`}>{c.agentKey}</span>
+                              <strong>{c.label}</strong>
+                            </div>
+                            <div className="policy-desc">{c.description}</div>
+                            {c.detail && <div className={`policy-detail ${c.status === 'fail' ? 'danger' : ''}`}>{c.detail}</div>}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )
+              })}
+            </Panel>
+          </div>
+        )
+      }
+
       case 'Team Registry': {
         return (
           <div className="team-registry">
@@ -1167,7 +1472,9 @@ export default function App() {
       timelineGroups, filteredTimeline, timelineQuery, timelineKind, timelineProject,
       notifications, managerSummary,
       proofInput, reviewInput,
-      rateLimited, rateLimitCooldown, lastSuccess])
+      rateLimited, rateLimitCooldown, lastSuccess,
+      selectedAgent, agentDetail, agentDetailTab,
+      dependencyGraph, policyChecks, policyFailCount])
 
   return (
     <main className={`shell ${denseMode ? 'dense' : ''}`}>
@@ -1187,6 +1494,8 @@ export default function App() {
               {item === 'Overview' && alerts.filter((a) => a.severity === 'critical').length > 0 && <span className="nav-badge danger">{alerts.filter((a) => a.severity === 'critical').length}</span>}
               {item === 'Team Registry' && heartbeatEntries.filter((h) => h.slaState !== 'ok').length > 0 && <span className="nav-badge danger">{heartbeatEntries.filter((h) => h.slaState !== 'ok').length}</span>}
               {item === 'Notifications' && notifications.filter((n) => n.requiresEscalation).length > 0 && <span className="nav-badge danger">{notifications.filter((n) => n.requiresEscalation).length}</span>}
+              {item === 'Policy' && policyFailCount > 0 && <span className="nav-badge danger">{policyFailCount}</span>}
+              {item === 'Dependencies' && dependencyGraph.filter((e) => e.ageState === 'critical').length > 0 && <span className="nav-badge danger">{dependencyGraph.filter((e) => e.ageState === 'critical').length}</span>}
             </button>
           ))}
         </nav>

@@ -325,6 +325,79 @@ small { font-size: 0.78rem; }
 .notif-list { max-height: 400px; overflow-y: auto; }
 .summary-pre { background: #0d1420; border: 1px solid var(--line); border-radius: 10px; padding: 14px; font-size: 0.82rem; color: var(--text); white-space: pre-wrap; word-break: break-word; margin: 0; font-family: inherit; }
 
+/* === Agent Control Center (ACC) === */
+.acc-layout { display: flex; flex-direction: column; gap: 14px; }
+.acc-header { align-items: center; }
+.acc-header h3 { margin: 0; }
+.acc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.acc-card { background: #13192d; border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; cursor: pointer; transition: border-color .2s, transform .1s; }
+.acc-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.acc-card.state-running { border-color: rgba(88,214,141,.25); }
+.acc-card.state-blocked { border-color: rgba(255,122,122,.3); }
+.acc-card.state-offline { border-color: rgba(246,199,96,.2); }
+.acc-card-head { display: flex; justify-content: space-between; align-items: flex-start; }
+.acc-card-name { font-weight: 700; font-size: 1rem; }
+.acc-card-role { font-size: 0.72rem; color: var(--muted); }
+.acc-card-task { font-size: 0.8rem; color: var(--muted); font-style: italic; padding: 4px 0; }
+.acc-card-meta { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; flex-wrap: wrap; }
+.acc-card-path { font-size: 0.7rem; color: var(--accent); background: #0d1420; border-radius: 6px; padding: 3px 7px; word-break: break-all; }
+.acc-card-model { font-size: 0.7rem; color: var(--muted); }
+.acc-card-footer { margin-top: 4px; }
+.acc-card-footer button { font-size: 0.75rem; width: 100%; }
+
+/* ACC Detail view */
+.acc-detail { display: flex; flex-direction: column; gap: 14px; }
+.acc-detail-header { display: flex; align-items: center; gap: 12px; }
+.acc-detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.acc-name { font-size: 1.2rem; font-weight: 700; }
+.acc-tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.tab-btn { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 5px 12px; font-size: 0.82rem; color: var(--muted); cursor: pointer; transition: all .15s; }
+.tab-btn:hover { color: var(--text); border-color: var(--line); }
+.tab-btn.active { background: rgba(88,196,255,.1); border-color: var(--accent); color: var(--accent); }
+.acc-tab-body { display: flex; flex-direction: column; gap: 12px; }
+.acc-path { font-size: 0.72rem; background: #0d1420; padding: 2px 6px; border-radius: 4px; color: var(--accent); word-break: break-all; }
+.doc-pre { background: #0d1420; border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 0.78rem; white-space: pre-wrap; word-break: break-word; font-family: inherit; margin: 0; color: var(--text); max-height: 300px; overflow-y: auto; }
+.skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.skill-card { background: #0d1420; border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.ok-tag { border-color: rgba(88,214,141,.3); color: var(--ok); }
+.deny-tag { border-color: rgba(255,122,122,.3); color: var(--danger); }
+.warn-tag { border-color: rgba(246,199,96,.3); color: var(--warn); }
+.acc-timeline { max-height: 500px; overflow-y: auto; }
+.acc-tl-row { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; padding: 5px 0; border-bottom: 1px solid rgba(39,48,74,.4); font-size: 0.82rem; }
+.acc-tl-msg { flex: 1; min-width: 100px; }
+.proof-link { font-size: 0.72rem; color: var(--accent); text-decoration: none; }
+.error-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; font-size: 0.82rem; }
+
+/* === Dependency Graph (P2) === */
+.dep-layout { display: flex; flex-direction: column; gap: 14px; }
+.dep-graph { display: flex; flex-direction: column; gap: 8px; }
+.dep-edge { background: #13192d; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+.dep-edge.age-critical { border-color: rgba(255,122,122,.4); background: rgba(255,122,122,.04); }
+.dep-edge.age-warning { border-color: rgba(246,199,96,.3); }
+.dep-edge-header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dep-from, .dep-to { font-weight: 700; font-size: 0.9rem; }
+.dep-arrow { color: var(--danger); font-size: 0.75rem; }
+.dep-blocker-title { font-size: 0.82rem; color: var(--muted); font-style: italic; }
+.dep-matrix { overflow-x: auto; }
+.dep-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+.dep-table th { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; }
+.dep-table td { padding: 6px 10px; border-bottom: 1px solid rgba(39,48,74,.4); }
+.dep-row-critical td { background: rgba(255,122,122,.04); }
+
+/* === Policy Drift (P2) === */
+.policy-layout { display: flex; flex-direction: column; gap: 14px; }
+.policy-category { margin-bottom: 16px; }
+.policy-cat-label { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding: 4px 0; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.policy-list { display: flex; flex-direction: column; gap: 4px; }
+.policy-row { display: flex; align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 6px; }
+.policy-row.status-fail { background: rgba(255,122,122,.06); }
+.policy-row.status-warn { background: rgba(246,199,96,.04); }
+.policy-icon { font-size: 1rem; flex-shrink: 0; padding-top: 2px; }
+.policy-content { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.policy-desc { font-size: 0.78rem; color: var(--muted); }
+.policy-detail { font-size: 0.75rem; color: var(--warn); }
+.policy-detail.danger { color: var(--danger); }
+
 /* === Rules engine === */
 .rule-on { border-color: var(--ok); color: var(--ok); font-size: 0.78rem; padding: 3px 8px; }
 .rule-off { border-color: var(--line); color: var(--muted); font-size: 0.78rem; padding: 3px 8px; }

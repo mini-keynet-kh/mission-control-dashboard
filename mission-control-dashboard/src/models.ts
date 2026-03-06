@@ -196,17 +196,92 @@ export type AgentRole = 'build' | 'ops' | 'growth' | 'manager' | 'analyst'
 
 export interface TeamMember {
   id: string
-  name: string            // display name e.g. "🔨 build-forge"
-  agentKey: string        // openclaw session key prefix e.g. "build-forge"
+  name: string
+  agentKey: string
   role: AgentRole
-  roleLabel: string       // human label e.g. "Senior Build Agent"
+  roleLabel: string
   workspacePath: string
   ownedChannels: string[]
-  toolProfile: string[]   // list of tool categories this agent uses
-  escalationPath: string  // who to escalate to
+  toolProfile: string[]
+  escalationPath: string
   status: AgentStatus['state']
-  lastCheckpoint?: string  // ISO — last proof-of-work update
+  lastCheckpoint?: string
   currentTask?: string
   heartbeatAt?: string
   missedCheckpoints?: number
+}
+
+// ─── Agent Control Center types ─────────────────────────────────────────────
+
+export interface AgentSkill {
+  name: string
+  version: string
+  location: string
+  flags: string[]      // e.g. ['active', 'pinned', 'deprecated']
+}
+
+export interface AgentWorkspaceDocs {
+  agentsMd?: string
+  memoryMd?: string
+  heartbeatMd?: string
+  operatingPlaybook?: string
+}
+
+export interface AgentToolConfig {
+  allowed: string[]
+  denied: string[]
+  channelBindings: Record<string, string>   // channelLabel → channelId
+  modelOverride?: string
+  thinkingMode?: string
+}
+
+export interface AgentRuntimeHealth {
+  acpStatus: 'healthy' | 'degraded' | 'down' | 'unknown'
+  recentErrors: Array<{ ts: string; msg: string; kind: string }>
+  lastSuccessfulRun?: string
+  contextTokens?: number
+  runCount?: number
+}
+
+export interface AgentTimelineEvent {
+  ts: string
+  kind: 'START' | 'DONE' | 'BLOCKED' | 'CHECKPOINT' | 'PROOF' | 'ERROR'
+  msg: string
+  proofUrl?: string
+}
+
+export interface AgentDetail {
+  member: TeamMember
+  status: AgentStatus
+  workspaceDocs: AgentWorkspaceDocs
+  skills: AgentSkill[]
+  toolConfig: AgentToolConfig
+  runtimeHealth: AgentRuntimeHealth
+  timeline: AgentTimelineEvent[]
+}
+
+// ─── P2: Dependency Graph ─────────────────────────────────────────────────────
+
+export interface DependencyEdge {
+  from: string           // agent id/key
+  to: string             // agent id/key (dependency owner)
+  blockerId: string
+  blockerTitle: string
+  ageH: number
+  severity: Blocker['severity']
+  ageState: BlockerAge
+}
+
+// ─── P2: Policy Drift ────────────────────────────────────────────────────────
+
+export type PolicyCheckStatus = 'pass' | 'warn' | 'fail' | 'unknown'
+
+export interface PolicyCheck {
+  id: string
+  category: 'workspace' | 'heartbeat' | 'boundaries' | 'docs' | 'tooling'
+  label: string
+  description: string
+  agentKey: string
+  status: PolicyCheckStatus
+  detail?: string
 }
