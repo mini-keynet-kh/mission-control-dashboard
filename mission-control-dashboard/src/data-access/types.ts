@@ -6,6 +6,7 @@ export interface DashboardData {
   staleAgeMs?: number
   /** Circuit breaker snapshot for non-critical endpoints */
   circuitOpenCount?: number
+  gatewayStatus?: 'healthy' | 'degraded' | 'recovering'
   projects: Project[]
   tasks: Task[]
   agents: AgentStatus[]

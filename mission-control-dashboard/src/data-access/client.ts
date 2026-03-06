@@ -1,6 +1,8 @@
 import { seedActivities, seedAgents, seedBlockers, seedKpis, seedMilestones, seedProjects, seedTasks } from '../data'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { hardenedFetch, cacheSet, cacheGet, circuitSnapshot } from '../lib/fetch-hardening'
+import { gateway } from '../lib/gateway'
+import type { PollClass } from '../lib/gateway'
 import type { Activity, BlockerAge, Blocker, Milestone, PortfolioHealth, Project, Task, TaskStatus } from '../models'
 import type { DashboardData, DashboardDataSource } from './types'
 
@@ -69,42 +71,39 @@ function unwrapToolResult<T>(raw: any): T {
   return raw as T
 }
 
-async function ocInvokeRaw<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
+// ─── Raw HTTP fetch (no caching/retry — gateway calls this only) ─────────────
+async function ocFetchRaw<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
   const endpoint = ocDirect ? `${ocBaseUrl}${ocToolsPath}` : ocProxyPath
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tool, args } satisfies InvokeBody)
+    body: JSON.stringify({ tool, args } satisfies InvokeBody),
   })
-
   if (!res.ok) {
-    const err: any = new Error(
-      res.status === 401 || res.status === 403 ? 'OpenClaw auth error (401/403). Provide gateway token via secure proxy/session.'
+    const e: any = new Error(
+      res.status === 401 || res.status === 403 ? 'OpenClaw auth error (401/403).'
       : res.status === 404 ? `OpenClaw invoke path not found: ${endpoint}`
       : res.status === 429 ? 'OpenClaw rate limited (429).'
       : `OpenClaw API error ${res.status}`
     )
-    err.status = res.status
-    throw err
+    e.status = res.status
+    throw e
   }
-
-  const json = await res.json()
-  return unwrapToolResult<T>(json)
+  return unwrapToolResult<T>(await res.json())
 }
 
-/** Hardened invoke: single-flight + stale cache fallback on 429/5xx */
-async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
-  const cacheKey = `oc:${tool}:${JSON.stringify(args)}`
-  const result = await hardenedFetch<T>(cacheKey, () => ocInvokeRaw<T>(tool, args))
-  if (result.status === 'error') throw result.error
-  // data is non-null when status is 'ok' or 'stale'
+// ─── Gateway-backed invoke (unified request gateway) ─────────────────────────
+
+async function ocInvoke<T>(tool: string, args: Record<string, any> = {}, pollClass: PollClass = 'normal'): Promise<T> {
+  const key = `oc:${tool}:${JSON.stringify(args)}`
+  const result = await gateway.fetch<T>(key, () => ocFetchRaw<T>(tool, args), { pollClass, tool })
+  if (result.data === null && result.error) throw new Error(result.error)
   return result.data as T
 }
 
-/** Hardened invoke that also surfaces stale metadata to the caller */
-async function ocInvokeWithMeta<T>(tool: string, args: Record<string, any> = {}) {
-  const cacheKey = `oc:${tool}:${JSON.stringify(args)}`
-  return hardenedFetch<T>(cacheKey, () => ocInvokeRaw<T>(tool, args), tool)
+async function ocInvokeWithMeta<T>(tool: string, args: Record<string, any> = {}, pollClass: PollClass = 'normal') {
+  const key = `oc:${tool}:${JSON.stringify(args)}`
+  return gateway.fetch<T>(key, () => ocFetchRaw<T>(tool, args), { pollClass, tool })
 }
 
 function asArray<T>(v: any): T[] {
@@ -247,25 +246,23 @@ class OpenClawDataSource implements DashboardDataSource {
     const channelEntries = Object.entries(DISCORD_CHANNELS)
 
     const [sessionsMeta, ...channelMetas] = await Promise.all([
-      ocInvokeWithMeta<any>('sessions_list', { kinds: ['group', 'direct', 'other'], limit: 100, messageLimit: 1 }),
+      // sessions_list = critical (15s) — agent heartbeat must be fresh
+      ocInvokeWithMeta<any>('sessions_list', { kinds: ['group', 'direct', 'other'], limit: 100, messageLimit: 1 }, 'critical'),
+      // channel reads = normal (60s) — message data tolerates slight staleness
       ...channelEntries.map(([, target]) =>
-        ocInvokeWithMeta<any>('message', {
-          channel: 'discord',
-          action: 'read',
-          target,
-          limit: 50
-        })
+        ocInvokeWithMeta<any>('message', { channel: 'discord', action: 'read', target, limit: 50 }, 'normal')
       )
     ])
 
-    // Determine overall stale status
-    const anyStale = [sessionsMeta, ...channelMetas].some((m) => m.status === 'stale')
-    const anyError = [sessionsMeta, ...channelMetas].some((m) => m.status === 'error' && !m.data)
-    const maxStaleAge = Math.max(...[sessionsMeta, ...channelMetas].map((m) => m.staleAgeMs ?? 0))
+    // Determine overall stale status (gateway returns { stale: boolean, error?: string })
+    const allMetas = [sessionsMeta, ...channelMetas]
+    const anyStale = allMetas.some((m) => m.stale)
+    const anyError = allMetas.some((m) => m.data === null && !!m.error)
+    const maxStaleAge = Math.max(...allMetas.map((m) => m.staleAgeMs ?? 0))
 
-    // If all failed with no cache, throw so App.tsx can handle
-    if (anyError && !sessionsMeta.data) {
-      throw sessionsMeta.error ?? new Error('Failed to fetch dashboard data')
+    // If sessions completely failed with no cache, throw
+    if (!sessionsMeta.data) {
+      throw new Error(sessionsMeta.error ?? 'Failed to fetch dashboard data')
     }
 
     const sessionsRaw = sessionsMeta.data
@@ -435,7 +432,8 @@ class OpenClawDataSource implements DashboardDataSource {
       portfolioHealth,
       stale: anyStale,
       staleAgeMs: anyStale ? maxStaleAge : undefined,
-      circuitOpenCount: circuitSnapshot().filter((c) => c.state === 'OPEN').length,
+      circuitOpenCount: gateway.snapshot().openCircuits,
+      gatewayStatus: gateway.snapshot().status,
     }
   }
 

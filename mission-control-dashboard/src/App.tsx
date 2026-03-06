@@ -10,6 +10,8 @@ import { MISSION } from './lib/mission'
 import { activitiesToTimeline, groupByDate, filterTimeline, KIND_ICONS, KIND_COLORS } from './lib/timeline'
 import { deriveNotifications, buildManagerSummary } from './lib/notifications'
 import { createPollingState, nextPollInterval, POLL_NORMAL_MS, circuitSnapshot } from './lib/fetch-hardening'
+import { gateway } from './lib/gateway'
+import type { GatewaySnapshot } from './lib/gateway'
 import { runAllTests } from './lib/acceptance-tests'
 import type { TestResult } from './lib/acceptance-tests'
 import type { Activity, AgentDetail, AlertItem, AgentStatus, Blocker, DependencyEdge, DiscordSyncEvent, KPI, Milestone, PolicyCheck, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
@@ -127,6 +129,7 @@ export default function App() {
   const [lastSuccess, setLastSuccess] = useState<string>('') // ISO of last successful poll
   const [staleData, setStaleData] = useState(false) // data served from cache
   const [circuitOpenCount, setCircuitOpenCount] = useState(0)
+  const [gatewaySnap, setGatewaySnap] = useState<GatewaySnapshot | null>(null)
   const [testResults, setTestResults] = useState<TestResult[] | null>(null)
   const [testRunning, setTestRunning] = useState(false)
   const pollingState = useRef(createPollingState())
@@ -163,6 +166,7 @@ export default function App() {
         setLastRefreshed(new Date().toISOString())
         setStaleData(data.stale ?? false)
         setCircuitOpenCount(data.circuitOpenCount ?? 0)
+        setGatewaySnap(gateway.snapshot())
         if (!data.stale) {
           setLastSuccess(new Date().toISOString())
           setError(null)
@@ -209,13 +213,15 @@ export default function App() {
 
     load()
     const schedule = () => {
-      // Use adaptive interval from pollingState; fallback to normal on first run
-      const delay = pollingState.current.currentIntervalMs ?? POLL_NORMAL_MS
+      // Use gateway's adaptive next poll interval for sessions_list (critical class)
+      const delay = gateway.nextPollMs('oc:sessions_list:{"kinds":["group","direct","other"],"limit":100,"messageLimit":1}', 'critical')
+      const clampedDelay = Math.max(10_000, Math.min(delay, 300_000))
+      setCountdown(Math.round(clampedDelay / 1000))
       timerId = setTimeout(async () => {
         if (!mounted) return
         await load()
         schedule()
-      }, delay)
+      }, clampedDelay)
     }
     schedule()
     return () => { mounted = false; clearTimeout(timerId) }
@@ -1437,6 +1443,37 @@ export default function App() {
               </div>
             </Panel>
 
+            {gatewaySnap && (
+              <Panel title={`🌐 Unified Request Gateway — ${gatewaySnap.status.toUpperCase()}`} right={
+                <span className={`pill ${gatewaySnap.status === 'healthy' ? 'ok' : gatewaySnap.status === 'recovering' ? 'warning' : 'danger'}`}>{gatewaySnap.status}</span>
+              }>
+                <ul className="settings-list">
+                  <li><label>Open circuits</label><span className={`pill ${gatewaySnap.openCircuits > 0 ? 'danger' : 'ok'}`}>{gatewaySnap.openCircuits}</span></li>
+                  <li><label>Stale keys</label><span className={`pill ${gatewaySnap.staleKeys > 0 ? 'warning' : 'ok'}`}>{gatewaySnap.staleKeys}</span></li>
+                  <li><label>Cache hits</label><span className="pill ok">{gatewaySnap.totalHits}</span></li>
+                  <li><label>Cache misses</label><span className="pill info">{gatewaySnap.totalMisses}</span></li>
+                </ul>
+                <div style={{ marginTop: 12 }}>
+                  <table className="dep-table" style={{ fontSize: '0.75rem' }}>
+                    <thead><tr><th>Key</th><th>Class</th><th>Circuit</th><th>Fail</th><th>Stale</th><th>In-flight</th><th>Next backoff</th></tr></thead>
+                    <tbody>
+                      {gatewaySnap.keys.map((k) => (
+                        <tr key={k.key}>
+                          <td style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={k.key}>{k.key.replace('oc:', '').slice(0, 30)}</td>
+                          <td><span className={`pill ${k.pollClass === 'critical' ? 'danger' : k.pollClass === 'heavy' ? 'warning' : 'info'}`}>{k.pollClass}</span></td>
+                          <td><span className={`pill ${k.circuitState === 'CLOSED' ? 'ok' : k.circuitState === 'OPEN' ? 'danger' : 'warning'}`}>{k.circuitState}</span></td>
+                          <td>{k.failStreak}</td>
+                          <td>{k.stale ? '⚠️' : '✅'}</td>
+                          <td>{k.inFlight ? '⏳' : '—'}</td>
+                          <td>{k.nextBackoffMs > 0 ? `${Math.round(k.nextBackoffMs / 1000)}s` : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Panel>
+            )}
+
             <Panel title="🧪 Acceptance Tests — Rate-Limit Hardening" right={
               <button
                 onClick={async () => { setTestRunning(true); const r = await runAllTests(); setTestResults(r); setTestRunning(false) }}
@@ -1474,7 +1511,8 @@ export default function App() {
       proofInput, reviewInput,
       rateLimited, rateLimitCooldown, lastSuccess,
       selectedAgent, agentDetail, agentDetailTab,
-      dependencyGraph, policyChecks, policyFailCount])
+      dependencyGraph, policyChecks, policyFailCount,
+      gatewaySnap])
 
   return (
     <main className={`shell ${denseMode ? 'dense' : ''}`}>
