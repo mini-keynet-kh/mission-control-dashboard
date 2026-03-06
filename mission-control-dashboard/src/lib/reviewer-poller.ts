@@ -16,9 +16,13 @@ import { sourceFromDiscord } from './audit-store'
 const LENG_USER_ID = '1479329707907612775'
 const LENG_USER_NAME = 'leng'
 
-// Channels to monitor for verdicts
-const REVIEW_CHANNELS = [
-  { id: 'channel:1476954160376315975', name: '#coder' },
+// Dedicated peer-review thread — the ONLY authoritative source for verdicts
+// Gate engine rejects verdicts from any other channel/thread
+export const REVIEW_THREAD_ID = '1479359157407580194'
+
+// Read verdicts from the review thread; parent channel for thread-reply reads
+const REVIEW_SOURCES = [
+  { id: `channel:${REVIEW_THREAD_ID}`, name: '#peer-review', threadId: REVIEW_THREAD_ID, authoritative: true },
 ]
 
 const PROXY = '/api/openclaw/invoke'
@@ -37,7 +41,7 @@ export type VerdictCallback = (verdict: VerdictEvent) => void
 
 // ─── Discord read helper ──────────────────────────────────────────────────────
 
-async function readChannel(target: string, limit = 20): Promise<Array<{
+async function readChannel(target: string, limit = 20, threadId?: string): Promise<Array<{
   id: string
   content: string
   authorId: string
@@ -45,13 +49,12 @@ async function readChannel(target: string, limit = 20): Promise<Array<{
   timestamp: string
 }>> {
   try {
+    const args: Record<string, unknown> = { channel: 'discord', action: 'read', target, limit }
+    if (threadId) args.threadId = threadId
     const res = await fetch(PROXY, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tool: 'message',
-        args: { channel: 'discord', action: 'read', target, limit },
-      }),
+      body: JSON.stringify({ tool: 'message', args }),
     })
     if (!res.ok) return []
     const json = await res.json()
@@ -101,21 +104,25 @@ let _timerId: ReturnType<typeof setTimeout> | undefined
 let _callbacks: VerdictCallback[] = []
 
 async function pollOnce(): Promise<void> {
-  for (const ch of REVIEW_CHANNELS) {
-    const msgs = await readChannel(ch.id, 20)
+  for (const src of REVIEW_SOURCES) {
+    // Read from thread if authoritative thread source
+    const msgs = await readChannel(
+      // For thread reads, target the parent channel but pass threadId
+      src.threadId ? 'channel:1476954160376315975' : src.id,
+      20,
+      src.threadId,
+    )
     for (const msg of msgs) {
       // Skip messages before last-seen
-      if (lastSeenId[ch.id] && msg.id <= lastSeenId[ch.id]) continue
+      if (lastSeenId[src.id] && msg.id <= lastSeenId[src.id]) continue
 
       // Update last-seen to latest message
-      if (!lastSeenId[ch.id] || msg.id > lastSeenId[ch.id]) {
-        lastSeenId[ch.id] = msg.id
+      if (!lastSeenId[src.id] || msg.id > lastSeenId[src.id]) {
+        lastSeenId[src.id] = msg.id
       }
 
-      // Only process messages from leng
-      const isLeng =
-        msg.authorId === LENG_USER_ID ||
-        (msg.authorName ?? '').toLowerCase().includes(LENG_USER_NAME)
+      // Gate: only process messages from leng (by id — not just name)
+      const isLeng = msg.authorId === LENG_USER_ID
 
       if (!isLeng) continue
 
@@ -131,12 +138,17 @@ async function pollOnce(): Promise<void> {
         reviewerId: LENG_USER_ID,
         comment: parsed.comment,
         reviewedAt: msg.timestamp ?? new Date().toISOString(),
-        sourceChannel: ch.id,
-        sourceChannelName: ch.name,
+        sourceChannel: src.id,
+        sourceChannelName: src.name,
         sourceMessageId: msg.id,
+        sourceThreadId: src.threadId,
       }
 
-      const source = sourceFromDiscord({ channelId: ch.id, messageId: msg.id })
+      const source = sourceFromDiscord({
+        channelId: src.id,
+        messageId: msg.id,
+        threadId: src.threadId,
+      })
 
       const event: VerdictEvent = {
         taskId: parsed.taskId,

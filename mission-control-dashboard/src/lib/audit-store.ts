@@ -97,6 +97,50 @@ export function channelName(channelId: string): string {
   return CHANNEL_NAMES[channelId] ?? channelId
 }
 
+// ─── Timeline bridge ─────────────────────────────────────────────────────────
+
+import type { TimelineEntry } from '../models'
+
+/**
+ * Convert an AuditEvent into a TimelineEntry.
+ * sourceMessageId is preserved verbatim — never synthesized.
+ * If the event has no sourceMessageId, the timeline entry records that honestly.
+ */
+export function auditToTimeline(ae: AuditEvent): TimelineEntry {
+  const hasRealMessageId = !!ae.sourceMessageId
+  return {
+    id: `tl-${ae.id}`,
+    date: ae.ts.slice(0, 10),
+    timestamp: ae.ts,
+    kind: ae.toStatus === 'Done' ? 'milestone'
+        : ae.toStatus === 'Blocked' ? 'blocker'
+        : ae.toStatus === 'Approved' ? 'decision'
+        : 'event',
+    title: `${ae.fromStatus ?? '?'} → ${ae.toStatus}: ${ae.taskId}`,
+    body: [
+      ae.note ?? '',
+      ae.commitHash ? `commit: ${ae.commitHash}` : '',
+      hasRealMessageId
+        ? `source: ${ae.sourceChannelName ?? ae.sourceChannel} msg:${ae.sourceMessageId}`
+        : `source: ${ae.sourceEventKind ?? 'ui_action'}`,
+    ].filter(Boolean).join(' · '),
+    tags: [ae.toStatus, ae.sourceEventKind ?? 'ui_action', ae.actorName].filter(Boolean),
+    actor: ae.actorName,
+    sourceChannel: ae.sourceChannel,
+    sourceChannelName: ae.sourceChannelName,
+    sourceMessageId: ae.sourceMessageId,   // real Discord msg id or undefined — never faked
+    sourceEventKind: ae.sourceEventKind,
+  }
+}
+
+/**
+ * Get the audit ring as TimelineEntries (newest first).
+ * Entries without a real sourceMessageId are tagged sourceEventKind=ui_action.
+ */
+export function auditAsTimeline(): TimelineEntry[] {
+  return auditAll().map(auditToTimeline)
+}
+
 /**
  * Build source metadata from a Discord message context.
  */

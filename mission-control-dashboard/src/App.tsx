@@ -7,7 +7,7 @@ import { buildTeamRegistry } from './lib/team-registry'
 import { buildAgentDetail, buildDependencyGraph, runPolicyChecks } from './lib/agent-control'
 import { checkGate, isReviewPending, routeToReview, announceDone, isLiveOnlyMode } from './lib/event-router'
 import type { GateResult } from './lib/event-router'
-import { auditTransition, auditForTask, auditRecent, sourceFromDiscord, channelName } from './lib/audit-store'
+import { auditTransition, auditForTask, auditRecent, sourceFromDiscord, channelName, auditAsTimeline } from './lib/audit-store'
 import type { AuditEvent } from './models'
 import { startReviewerPoller, forceReviewerPoll } from './lib/reviewer-poller'
 import type { VerdictEvent } from './lib/reviewer-poller'
@@ -337,7 +337,17 @@ export default function App() {
     [agents, activities]
   )
 
-  const allTimelineEntries = useMemo(() => activitiesToTimeline(activities), [activities])
+  // Merge activity-derived timeline with event-sourced audit trail
+  // Audit entries carry real sourceMessageId; activity entries may not
+  const allTimelineEntries = useMemo(() => {
+    const fromActivities = activitiesToTimeline(activities)
+    const fromAudit = auditAsTimeline()
+    // Deduplicate by id prefix (audit entries are tl-ae-*, activity are distinct)
+    const seen = new Set(fromActivities.map((e) => e.id))
+    const merged = [...fromActivities, ...fromAudit.filter((e) => !seen.has(e.id))]
+    // Sort newest first
+    return merged.sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+  }, [activities, auditLog])
 
   const filteredTimeline = useMemo(() => {
     const q = timelineQuery.trim()
@@ -430,7 +440,16 @@ export default function App() {
       setAuditLog(auditRecent())
       // Event Router: auto-post review request when task reaches Approved
       if (next === 'Approved') {
-        routeToReview(changed).catch(() => {/* non-blocking */})
+        routeToReview(changed).then((result) => {
+          if (result.posted && result.messageId) {
+            // Store review request message id + thread on the task for gate engine reference
+            setTasks((prev) => prev.map((t) =>
+              t.id === taskId
+                ? { ...t, reviewRequestMessageId: result.messageId, reviewRequestChannel: result.threadId }
+                : t
+            ))
+          }
+        }).catch(() => {/* non-blocking */})
       }
       // Event Router: announce DONE to #coder when fully closed
       if (next === 'Done' && changed.reviewRecord) {
@@ -1190,6 +1209,14 @@ export default function App() {
                         <div className="tl-meta">
                           <em>{e.actor}</em>
                           {e.tags.map((tag) => <span key={tag} className="tl-tag">{tag}</span>)}
+                          {e.sourceMessageId && (
+                            <span className="tl-tag" title={`Discord msg: ${e.sourceMessageId}`}>
+                              📨 {e.sourceChannelName ?? '#?'} :{e.sourceMessageId.slice(-6)}
+                            </span>
+                          )}
+                          {e.sourceEventKind && !e.sourceMessageId && (
+                            <span className="tl-tag muted">{e.sourceEventKind}</span>
+                          )}
                           <span className="muted">{fmtAgo(e.timestamp)}</span>
                         </div>
                       </div>

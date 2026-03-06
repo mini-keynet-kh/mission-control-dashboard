@@ -97,6 +97,11 @@ export interface TimelineEntry {
   body: string
   tags: string[]
   actor: string
+  // Item 5/F: event-source provenance
+  sourceChannel?: string
+  sourceChannelName?: string
+  sourceMessageId?: string    // Discord message id — must be real, never synthetic
+  sourceEventKind?: string
 }
 
 // P2: Ordered display sequence

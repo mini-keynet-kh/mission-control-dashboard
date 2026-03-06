@@ -9,30 +9,37 @@
 import type { Task, ReviewRecord } from '../models'
 
 // Channel targets
-const CODER_CHANNEL    = 'channel:1476954160376315975'
-const PEER_REVIEW_CHANNEL = 'channel:1476954160376315975' // #peer-review — using #coder until channel exists
+export const CODER_CHANNEL = 'channel:1476954160376315975'
+
+// Dedicated peer-review thread (moved to 1479359157407580194)
+// All [REVIEW_REQUEST] packets route here; gate engine waits for verdicts from here only.
+export const PEER_REVIEW_THREAD_ID = '1479359157407580194'
+export const PEER_REVIEW_CHANNEL =
+  (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_PEER_REVIEW_CHANNEL_ID)
+    ? `channel:${process.env.NEXT_PUBLIC_PEER_REVIEW_CHANNEL_ID}`
+    : `channel:${PEER_REVIEW_THREAD_ID}`
 
 // BFF proxy path
 const PROXY = '/api/openclaw/invoke'
 
-type ProxyResult = { ok: boolean; error?: string }
-
-async function postMessage(target: string, message: string): Promise<ProxyResult> {
+async function postMessage(target: string, message: string, threadId?: string): Promise<ProxyResult> {
   try {
+    const args: Record<string, unknown> = { channel: 'discord', action: 'send', target, message }
+    if (threadId) args.threadId = threadId
     const res = await fetch(PROXY, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tool: 'message',
-        args: { channel: 'discord', action: 'send', target, message },
-      }),
+      body: JSON.stringify({ tool: 'message', args }),
     })
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
-    return { ok: true }
+    const json = await res.json()
+    return { ok: true, messageId: json?.result?.messageId }
   } catch (e: any) {
     return { ok: false, error: e?.message }
   }
 }
+
+type ProxyResult = { ok: boolean; messageId?: string; error?: string }
 
 // ─── Gate Engine ─────────────────────────────────────────────────────────────
 
@@ -110,7 +117,7 @@ export function buildReviewRequest(payload: ReviewRequestPayload): string {
 export async function routeToReview(
   task: Task,
   opts: { commitHash?: string; proofUrl?: string; evidenceSummary?: string } = {}
-): Promise<{ posted: boolean; messageId?: string; error?: string }> {
+): Promise<{ posted: boolean; messageId?: string; threadId?: string; error?: string }> {
   const msg = buildReviewRequest({
     taskId: task.id,
     taskTitle: task.title,
@@ -122,8 +129,14 @@ export async function routeToReview(
     transitionCount: task.transitionCount,
   })
 
-  const result = await postMessage(PEER_REVIEW_CHANNEL, msg)
-  return { posted: result.ok, error: result.error }
+  // Route to dedicated peer-review thread (1479359157407580194)
+  const result = await postMessage(CODER_CHANNEL, msg, PEER_REVIEW_THREAD_ID)
+  return {
+    posted: result.ok,
+    messageId: result.messageId,
+    threadId: PEER_REVIEW_THREAD_ID,
+    error: result.error,
+  }
 }
 
 /**
