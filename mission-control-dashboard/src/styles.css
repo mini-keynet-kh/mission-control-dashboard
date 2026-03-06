@@ -255,6 +255,7 @@ small { font-size: 0.78rem; }
 .transition-btn:hover { border-color: var(--accent); background: rgba(88,196,255,.1); }
 
 /* === Rate-limit UX === */
+.banner.stale { background: rgba(88,196,255,.06); border: 1px solid rgba(88,196,255,.2); border-radius: 8px; padding: 7px 14px; color: var(--accent); font-size: 0.82rem; }
 .banner.rate-limit { background: rgba(246,199,96,.1); border: 1px solid rgba(246,199,96,.35); border-radius: 8px; padding: 8px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--warn); font-size: 0.85rem; }
 .banner.rate-limit .rl-sub { font-size: 0.75rem; color: var(--muted); flex-basis: 100%; }
 .cooldown-badge { background: rgba(246,199,96,.2); border: 1px solid rgba(246,199,96,.4); border-radius: 20px; padding: 1px 10px; font-size: 0.8rem; font-weight: 700; color: var(--warn); min-width: 36px; text-align: center; font-variant-numeric: tabular-nums; }

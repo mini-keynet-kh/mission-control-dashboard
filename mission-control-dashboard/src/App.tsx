@@ -8,6 +8,7 @@ import { buildHeartbeatMonitor, fmtElapsed } from './lib/heartbeat-monitor'
 import { MISSION } from './lib/mission'
 import { activitiesToTimeline, groupByDate, filterTimeline, KIND_ICONS, KIND_COLORS } from './lib/timeline'
 import { deriveNotifications, buildManagerSummary } from './lib/notifications'
+import { createPollingState, nextPollInterval, POLL_NORMAL_MS } from './lib/fetch-hardening'
 import type { Activity, AlertItem, AgentStatus, Blocker, DiscordSyncEvent, KPI, Milestone, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
 import { TASK_TRANSITIONS, TASK_STATUS_ORDER } from './models'
 
@@ -112,6 +113,8 @@ export default function App() {
   const [rateLimited, setRateLimited] = useState(false)
   const [rateLimitCooldown, setRateLimitCooldown] = useState(0) // seconds remaining
   const [lastSuccess, setLastSuccess] = useState<string>('') // ISO of last successful poll
+  const [staleData, setStaleData] = useState(false) // data served from cache
+  const pollingState = useRef(createPollingState())
   const [lastRefreshed, setLastRefreshed] = useState('')
   const [countdown, setCountdown] = useState(REFRESH_INTERVAL)
   const [stats, setStats] = useState(liveStats)
@@ -143,14 +146,18 @@ export default function App() {
         setMilestones(data.milestones)
         setHealth(data.portfolioHealth)
         setLastRefreshed(new Date().toISOString())
-        setLastSuccess(new Date().toISOString())
-        setCountdown(REFRESH_INTERVAL)
+        setStaleData(data.stale ?? false)
+        if (!data.stale) {
+          setLastSuccess(new Date().toISOString())
+          setError(null)
+          setRateLimited(false)
+          setRateLimitCooldown(0)
+        }
+        // Advance adaptive polling state
+        const nextMs = nextPollInterval(pollingState.current, true, false)
+        setCountdown(Math.round(nextMs / 1000))
         setStats({ ...liveStats })
         setTeamRegistry(buildTeamRegistry(data.agents))
-        // Clear all transient error/rate-limit state on success
-        setError(null)
-        setRateLimited(false)
-        setRateLimitCooldown(0)
         failCount = 0
         const freshEvents: DiscordSyncEvent[] = data.activities.slice(0, 15).map((a, i) => ({
           id: `sx-${i}-${a.id}`,
@@ -165,13 +172,15 @@ export default function App() {
         if (!mounted) return
         const msg: string = e?.message ?? ''
         const status: number = e?.status ?? 0
-        const is429 = status === 429 || msg.includes('429') || msg.toLowerCase().includes('rate limit')
+        const is429 = status === 429 || msg.includes('429') || /rate.?limit/i.test(msg)
+        // Advance adaptive polling state — determines next backoff interval
+        const nextMs = nextPollInterval(pollingState.current, false, is429)
+        const cooldownSec = Math.round(nextMs / 1000)
+        setCountdown(cooldownSec)
         if (is429) {
-          // Treat as transient — mark rate-limited, start cooldown, keep existing data visible
-          const cooldownSec = failCount > 2 ? 60 : 30
           setRateLimited(true)
           setRateLimitCooldown(cooldownSec)
-          // Do NOT clear data — keep stale data visible
+          // Keep existing data — no state clear
         } else {
           setRateLimited(false)
           setRateLimitCooldown(0)
@@ -184,7 +193,8 @@ export default function App() {
 
     load()
     const schedule = () => {
-      const delay = failCount > 2 ? 60000 : REFRESH_INTERVAL * 1000
+      // Use adaptive interval from pollingState; fallback to normal on first run
+      const delay = pollingState.current.currentIntervalMs ?? POLL_NORMAL_MS
       timerId = setTimeout(async () => {
         if (!mounted) return
         await load()
@@ -1182,7 +1192,15 @@ export default function App() {
           <div className="banner rate-limit">
             <span>⏳ Rate limited (429) — backing off{rateLimitCooldown > 0 ? `, retry in` : ', retrying…'}</span>
             {rateLimitCooldown > 0 && <span className="cooldown-badge">{rateLimitCooldown}s</span>}
-            <span className="rl-sub">Previous data shown — will refresh automatically on recovery</span>
+            <span className="rl-sub">
+              {staleData ? 'Serving cached data — ' : 'Previous data shown — '}
+              auto-recovers · adaptive backoff active
+            </span>
+          </div>
+        )}
+        {!rateLimited && staleData && (
+          <div className="banner stale">
+            📦 Stale cache served — live data temporarily unavailable. Auto-refreshing.
           </div>
         )}
         {!rateLimited && error && <p className="banner error">⚠️ {error}</p>}

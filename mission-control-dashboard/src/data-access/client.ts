@@ -1,14 +1,64 @@
-import { seedActivities, seedAgents, seedBlockers, seedKpis, seedProjects, seedTasks } from '../data'
+import { seedActivities, seedAgents, seedBlockers, seedKpis, seedMilestones, seedProjects, seedTasks } from '../data'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
-import type { Activity, Blocker, Project, Task, TaskStatus } from '../models'
+import { hardenedFetch, cacheSet, cacheGet } from '../lib/fetch-hardening'
+import type { Activity, BlockerAge, Blocker, Milestone, PortfolioHealth, Project, Task, TaskStatus } from '../models'
 import type { DashboardData, DashboardDataSource } from './types'
 
-const provider = (import.meta.env.VITE_DATA_PROVIDER as string | undefined)?.toLowerCase() || 'openclaw'
+// Compute blocker age state
+function blockerAge(openedAt: string): BlockerAge {
+  const ageHours = (Date.now() - new Date(openedAt).getTime()) / 3600000
+  if (ageHours > 8) return 'critical'
+  if (ageHours > 2) return 'warning'
+  return 'fresh'
+}
 
-const ocBaseUrl = (import.meta.env.VITE_OPENCLAW_BASE_URL as string | undefined) || 'http://127.0.0.1:18789'
-const ocToolsPath = (import.meta.env.VITE_OPENCLAW_TOOLS_PATH as string | undefined) || '/tools/invoke'
-const ocProxyPath = (import.meta.env.VITE_OPENCLAW_PROXY_PATH as string | undefined) || '/api/openclaw/invoke'
-const ocDirect = (import.meta.env.VITE_OPENCLAW_DIRECT as string | undefined) === 'true'
+// Compute portfolio health score (0–100)
+function computeHealth(
+  projects: Project[],
+  openBlockers: number,
+  criticalAlerts: number,
+  runningAgents: number,
+  totalAgents: number
+): PortfolioHealth {
+  const active = projects.filter((p) => ['On Track', 'Active', 'At Risk'].includes(p.status)).length
+  const blocked = projects.filter((p) => p.status === 'Blocked').length
+  const onTrack = projects.filter((p) => p.status === 'On Track' || p.status === 'Active').length
+
+  // Weighted score
+  let score = 100
+  score -= blocked * 20
+  score -= Math.min(openBlockers * 5, 30)
+  score -= Math.min(criticalAlerts * 8, 24)
+  if (totalAgents > 0) score += Math.round((runningAgents / totalAgents) * 10)
+  score = Math.max(0, Math.min(100, score))
+
+  return {
+    score,
+    activeProjects: active,
+    blockedProjects: blocked,
+    onTrackProjects: onTrack,
+    agentUtilization: totalAgents > 0 ? Math.round((runningAgents / totalAgents) * 100) : 0,
+    openBlockers,
+    criticalAlerts
+  }
+}
+
+const provider = (process.env.NEXT_PUBLIC_DATA_PROVIDER ?? 'openclaw').toLowerCase()
+
+// Next.js: env vars exposed to browser must be prefixed NEXT_PUBLIC_
+// The proxy path is the Next.js API route — token injection happens server-side
+const ocBaseUrl = (process.env.NEXT_PUBLIC_OPENCLAW_BASE_URL) || 'http://127.0.0.1:18789'
+const ocToolsPath = (process.env.NEXT_PUBLIC_OPENCLAW_TOOLS_PATH) || '/tools/invoke'
+const ocProxyPath = (process.env.NEXT_PUBLIC_OPENCLAW_PROXY_PATH) || '/api/openclaw/invoke'
+const ocDirect = (process.env.NEXT_PUBLIC_OPENCLAW_DIRECT) === 'true'
+
+// Known Discord channels to read from
+export const DISCORD_CHANNELS: Record<string, string> = {
+  '#coder': 'channel:1476954160376315975',
+  '#resort-tracker': 'channel:1477564416747634729',
+  '#growth-lab': 'channel:1476954222598815814',
+  '#ops-monitor': 'channel:1476954447413248000',
+}
 
 type InvokeBody = { tool: string; args?: Record<string, any> }
 
@@ -19,7 +69,7 @@ function unwrapToolResult<T>(raw: any): T {
   return raw as T
 }
 
-async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
+async function ocInvokeRaw<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
   const endpoint = ocDirect ? `${ocBaseUrl}${ocToolsPath}` : ocProxyPath
   const res = await fetch(endpoint, {
     method: 'POST',
@@ -28,20 +78,33 @@ async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promis
   })
 
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) {
-      throw new Error('OpenClaw auth error (401/403). Provide gateway token via secure proxy/session.')
-    }
-    if (res.status === 404) {
-      throw new Error(`OpenClaw invoke path not found: ${endpoint}`)
-    }
-    if (res.status === 429) {
-      throw new Error('OpenClaw rate limited (429). Retry with backoff.')
-    }
-    throw new Error(`OpenClaw API error ${res.status}`)
+    const err: any = new Error(
+      res.status === 401 || res.status === 403 ? 'OpenClaw auth error (401/403). Provide gateway token via secure proxy/session.'
+      : res.status === 404 ? `OpenClaw invoke path not found: ${endpoint}`
+      : res.status === 429 ? 'OpenClaw rate limited (429).'
+      : `OpenClaw API error ${res.status}`
+    )
+    err.status = res.status
+    throw err
   }
 
   const json = await res.json()
   return unwrapToolResult<T>(json)
+}
+
+/** Hardened invoke: single-flight + stale cache fallback on 429/5xx */
+async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promise<T> {
+  const cacheKey = `oc:${tool}:${JSON.stringify(args)}`
+  const result = await hardenedFetch<T>(cacheKey, () => ocInvokeRaw<T>(tool, args))
+  if (result.status === 'error') throw result.error
+  // data is non-null when status is 'ok' or 'stale'
+  return result.data as T
+}
+
+/** Hardened invoke that also surfaces stale metadata to the caller */
+async function ocInvokeWithMeta<T>(tool: string, args: Record<string, any> = {}) {
+  const cacheKey = `oc:${tool}:${JSON.stringify(args)}`
+  return hardenedFetch<T>(cacheKey, () => ocInvokeRaw<T>(tool, args))
 }
 
 function asArray<T>(v: any): T[] {
@@ -52,66 +115,91 @@ function asArray<T>(v: any): T[] {
   return []
 }
 
-function deriveTasksAndBlockersFromMessages(messages: any[]): { tasks: Task[]; blockers: Blocker[]; activities: Activity[] } {
+function msgText(m: any): string {
+  return String(m?.content ?? m?.text ?? m?.message ?? '').trim()
+}
+
+function msgActor(m: any): string {
+  return String(m?.author ?? m?.sender ?? m?.username ?? 'openclaw')
+}
+
+function deriveFromMessages(
+  messages: any[],
+  channelLabel: string,
+  projectId: string
+): { tasks: Task[]; blockers: Blocker[]; activities: Activity[] } {
   const tasks: Task[] = []
   const blockers: Blocker[] = []
   const activities: Activity[] = []
-
   const nowIso = new Date().toISOString()
 
   messages.forEach((m, idx) => {
-    const text = String(m?.content ?? m?.text ?? m?.message ?? '').trim()
+    const text = msgText(m)
     if (!text) return
     const ts = m?.timestamp ?? m?.createdAt ?? nowIso
+    const tsIso = typeof ts === 'number' ? new Date(ts).toISOString() : ts
+    const actor = msgActor(m)
 
     activities.push({
-      id: `act-${idx}-${ts}`,
-      actor: String(m?.author ?? m?.sender ?? m?.username ?? 'openclaw'),
+      id: `act-${channelLabel}-${idx}-${ts}`,
+      actor,
       action: 'Message',
-      context: text.slice(0, 140),
-      at: ts,
+      context: `[${channelLabel}] ${text.slice(0, 120)}`,
+      at: tsIso,
       level: /blocked|error|fail/i.test(text) ? 'warn' : 'info'
     })
 
-    if (/\bSTART\b/i.test(text) || /in progress/i.test(text)) {
+    if (/\bSTARTED?\b/i.test(text) || /\bin progress\b/i.test(text)) {
       tasks.push({
-        id: `task-${idx}`,
+        id: `task-${channelLabel}-${idx}`,
         title: text.slice(0, 72),
-        projectId: 'p2',
-        assignee: String(m?.author ?? 'agent'),
+        projectId,
+        assignee: actor,
         status: 'In Progress',
         priority: 'P1',
         dueAt: nowIso,
         slaMinutes: 180,
-        createdAt: ts,
-        updatedAt: ts
+        createdAt: tsIso,
+        updatedAt: tsIso
       })
     }
 
-    if (/\bDONE\b/i.test(text)) {
+    if (/\bDONE\b.*✅|✅.*\bDONE\b|\bDONE\b/i.test(text)) {
       tasks.push({
-        id: `task-done-${idx}`,
+        id: `task-done-${channelLabel}-${idx}`,
         title: text.slice(0, 72),
-        projectId: 'p2',
-        assignee: String(m?.author ?? 'agent'),
+        projectId,
+        assignee: actor,
         status: 'Done',
         priority: 'P2',
         dueAt: nowIso,
         slaMinutes: 180,
-        createdAt: ts,
-        updatedAt: ts
+        createdAt: tsIso,
+        updatedAt: tsIso
       })
     }
 
     if (/\bBLOCKED\b/i.test(text)) {
       blockers.push({
-        id: `blk-${idx}`,
-        title: text.slice(0, 96),
-        severity: 'High',
-        owner: String(m?.author ?? 'unknown'),
-        openedAt: ts,
-        projectId: 'p2',
+        id: `blk-${channelLabel}-${idx}`,
+        title: `[${channelLabel}] ${text.slice(0, 88)}`,
+        severity: /critical|urgent/i.test(text) ? 'Critical' : 'High',
+        owner: actor,
+        openedAt: tsIso,
+        projectId,
         resolved: false
+      })
+    }
+
+    if (/\bRESOLVED\b|\bUNBLOCKED\b/i.test(text)) {
+      blockers.push({
+        id: `blk-resolved-${channelLabel}-${idx}`,
+        title: `[${channelLabel}] ${text.slice(0, 88)}`,
+        severity: 'Low',
+        owner: actor,
+        openedAt: tsIso,
+        projectId,
+        resolved: true
       })
     }
   })
@@ -119,80 +207,234 @@ function deriveTasksAndBlockersFromMessages(messages: any[]): { tasks: Task[]; b
   return { tasks, blockers, activities }
 }
 
+// Channel → project mapping
+const CHANNEL_PROJECT_MAP: Record<string, string> = {
+  '#coder': 'p1',
+  '#resort-tracker': 'p2',
+  '#growth-lab': 'p3',
+  '#ops-monitor': 'p1',
+}
+
+export interface LiveStats {
+  totalSessions: number
+  agentSessions: number
+  openBlockers: number
+  doneCount: number
+  activityCount: number
+  lastRefreshed: string
+  channelMessageCounts: Record<string, number>
+  proxyMode: boolean
+  provider: string
+}
+
+export let liveStats: LiveStats = {
+  totalSessions: 0,
+  agentSessions: 0,
+  openBlockers: 0,
+  doneCount: 0,
+  activityCount: 0,
+  lastRefreshed: '',
+  channelMessageCounts: {},
+  proxyMode: !ocDirect,
+  provider,
+}
+
 class OpenClawDataSource implements DashboardDataSource {
   readonly name = 'openclaw' as const
 
   async listDashboardData(): Promise<DashboardData> {
-    const [sessionsRaw, coderMessagesRaw, pinsRaw] = await Promise.all([
-      ocInvoke<any>('sessions_list', { kinds: ['group', 'direct'], limit: 100, messageLimit: 1 }),
-      ocInvoke<any>('message', {
-        channel: 'discord',
-        action: 'read',
-        target: 'channel:1476954160376315975',
-        limit: 80
-      }),
-      ocInvoke<any>('message', {
-        channel: 'discord',
-        action: 'list-pins',
-        target: 'channel:1476954160376315975'
-      })
+    // Fetch sessions + all channel messages in parallel — hardened with stale fallback
+    const channelEntries = Object.entries(DISCORD_CHANNELS)
+
+    const [sessionsMeta, ...channelMetas] = await Promise.all([
+      ocInvokeWithMeta<any>('sessions_list', { kinds: ['group', 'direct', 'other'], limit: 100, messageLimit: 1 }),
+      ...channelEntries.map(([, target]) =>
+        ocInvokeWithMeta<any>('message', {
+          channel: 'discord',
+          action: 'read',
+          target,
+          limit: 50
+        })
+      )
     ])
 
+    // Determine overall stale status
+    const anyStale = [sessionsMeta, ...channelMetas].some((m) => m.status === 'stale')
+    const anyError = [sessionsMeta, ...channelMetas].some((m) => m.status === 'error' && !m.data)
+    const maxStaleAge = Math.max(...[sessionsMeta, ...channelMetas].map((m) => m.staleAgeMs ?? 0))
+
+    // If all failed with no cache, throw so App.tsx can handle
+    if (anyError && !sessionsMeta.data) {
+      throw sessionsMeta.error ?? new Error('Failed to fetch dashboard data')
+    }
+
+    const sessionsRaw = sessionsMeta.data
+    const channelResults = channelMetas.map((m) => m.data ?? [])
+
     const sessions = asArray<any>(sessionsRaw)
-    const messages = asArray<any>(coderMessagesRaw)
-    const pins = asArray<any>(pinsRaw)
 
-    const derived = deriveTasksAndBlockersFromMessages(messages)
+    // Build per-channel message maps
+    const channelMessageMap: Record<string, any[]> = {}
+    channelEntries.forEach(([label], i) => {
+      channelMessageMap[label] = asArray<any>(channelResults[i])
+    })
 
-    const projects: Project[] = seedProjects.map((p) => {
-      if (p.id !== 'p2') return p
+    // Derive data from all channels
+    const allTasks: Task[] = []
+    const allBlockers: Blocker[] = []
+    const allActivities: Activity[] = []
+
+    for (const [label, messages] of Object.entries(channelMessageMap)) {
+      const projectId = CHANNEL_PROJECT_MAP[label] ?? 'p1'
+      const derived = deriveFromMessages(messages, label, projectId)
+      allTasks.push(...derived.tasks)
+      allBlockers.push(...derived.blockers)
+      allActivities.push(...derived.activities)
+    }
+
+    // Sort activities newest first
+    allActivities.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+
+
+    // Parse clean agent name from session key: "agent:<name>:<...>" → "<name>"
+    const parseAgentName = (key: string): string => {
+      const parts = key.replace(/^agent:/, '').split(':')
+      return parts[0] ?? key
+    }
+
+    // Group sessions by agent name, keeping the most recently active session per agent
+    const agentMap = new Map<string, any>()
+    for (const s of sessions) {
+      const key = String(s.key ?? '')
+      if (!key.startsWith('agent:')) continue
+      const agentName = parseAgentName(key)
+      const existing = agentMap.get(agentName)
+      const ts = s.updatedAt ?? 0
+      if (!existing || ts > (existing.updatedAt ?? 0)) {
+        agentMap.set(agentName, s)
+      }
+    }
+
+    const agents = Array.from(agentMap.entries()).map(([agentName, s], i) => {
+      const lastMsg = s.messages?.[0]
+      const lastText = msgText(lastMsg ?? {})
+      const isBlocked = s.abortedLastRun || /blocked|timeout|error/i.test(lastText)
+      const isOffline = !s.updatedAt || (Date.now() - new Date(s.updatedAt).getTime()) > 3600000
+      // Friendly label map
+      const labels: Record<string, string> = {
+        'build-forge': '🔨 build-forge',
+        'main': '🎯 main (manager)',
+        'ops-monitor': '📡 ops-monitor',
+        'growth-lab': '🌱 growth-lab',
+      }
       return {
-        ...p,
-        progressPct: Math.min(98, 35 + derived.tasks.filter((t) => t.status === 'Done').length * 8)
+        id: String(s.sessionId ?? s.key ?? `s-${i}`),
+        name: labels[agentName] ?? `🤖 ${agentName}`,
+        state: isBlocked ? ('Blocked' as const) : isOffline ? ('Offline' as const) : ('Running' as const),
+        queueDepth: Number(s.contextTokens ? Math.round(Number(s.contextTokens) / 50000) : 1),
+        successRatePct: isBlocked ? 65 : 94,
+        heartbeatAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : new Date().toISOString()
       }
     })
 
-    const agents = sessions.length
-      ? sessions.slice(0, 30).map((s: any, i: number) => ({
-          id: String(s.key ?? s.sessionId ?? `s-${i}`),
-          name: String(s.displayName ?? s.key ?? `agent-${i}`),
-          state: s.abortedLastRun ? 'Blocked' : 'Running',
-          queueDepth: Number(s.contextTokens ? Math.round(Number(s.contextTokens) / 50000) : 1),
-          successRatePct: s.abortedLastRun ? 70 : 92,
-          heartbeatAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : new Date().toISOString()
-        }))
-      : seedAgents
+    // Enrich projects with live data
+    const doneCount = allTasks.filter((t) => t.status === 'Done').length
+    const inProgressCount = allTasks.filter((t) => t.status === 'In Progress').length
+    const openBlockerCount = allBlockers.filter((b) => !b.resolved).length
 
-    const blockers = [
-      ...derived.blockers,
-      ...pins.slice(0, 5).map((p: any, i: number) => ({
-        id: `pin-${i}`,
-        title: `Pinned: ${String(p?.content ?? p?.text ?? 'in-progress checkpoint').slice(0, 80)}`,
-        severity: 'Medium' as const,
-        owner: String(p?.author ?? 'manager'),
-        openedAt: p?.timestamp ?? new Date().toISOString(),
-        projectId: 'p2',
-        resolved: false
-      }))
-    ]
+    const projects: Project[] = seedProjects.map((p) => {
+      const projectTasks = allTasks.filter((t) => t.projectId === p.id)
+      const projectDone = projectTasks.filter((t) => t.status === 'Done').length
+      const progressBoost = projectDone * 7
+      return {
+        ...p,
+        progressPct: Math.min(98, p.progressPct + progressBoost),
+        status: openBlockerCount > 3 ? ('At Risk' as any) : p.status
+      }
+    })
 
-    const doneCount = derived.tasks.filter((t) => t.status === 'Done').length
-    const blockedCount = blockers.filter((b) => !b.resolved).length
-
+    // KPIs from live data
     const kpis = [
-      { id: 'k1', label: 'Live Sessions', value: agents.length, trend: 'up' as const, target: 8 },
-      { id: 'k2', label: 'Open Blockers', value: blockedCount, trend: blockedCount > 2 ? 'up' : 'flat' as const, target: 0 },
-      { id: 'k3', label: 'Done Updates', value: doneCount, trend: 'up' as const, target: 10 },
-      { id: 'k4', label: 'Recent Activity', value: derived.activities.length, trend: 'flat' as const, target: 50 }
+      {
+        id: 'k1',
+        label: 'Live Agent Sessions',
+        value: agents.length,
+        trend: agents.length > 3 ? ('up' as const) : ('flat' as const),
+        target: 8
+      },
+      {
+        id: 'k2',
+        label: 'Open Blockers',
+        value: openBlockerCount,
+        trend: openBlockerCount > 2 ? ('up' as const) : ('flat' as const),
+        target: 0
+      },
+      {
+        id: 'k3',
+        label: 'Tasks Done',
+        value: doneCount,
+        trend: doneCount > 0 ? ('up' as const) : ('flat' as const),
+        target: 10
+      },
+      {
+        id: 'k4',
+        label: 'In Progress',
+        value: inProgressCount,
+        trend: 'flat' as const,
+        target: 5
+      },
+      {
+        id: 'k5',
+        label: 'Activity Feed',
+        value: allActivities.length,
+        trend: allActivities.length > 20 ? ('up' as const) : ('flat' as const),
+        target: 50
+      },
+      {
+        id: 'k6',
+        label: 'Channels Monitored',
+        value: Object.keys(channelMessageMap).length,
+        trend: 'flat' as const,
+        target: Object.keys(DISCORD_CHANNELS).length
+      }
     ]
+
+    // Update live stats (exported for Settings page)
+    liveStats = {
+      totalSessions: sessions.length,
+      agentSessions: agents.length,
+      openBlockers: openBlockerCount,
+      doneCount,
+      activityCount: allActivities.length,
+      lastRefreshed: new Date().toISOString(),
+      channelMessageCounts: Object.fromEntries(
+        Object.entries(channelMessageMap).map(([ch, msgs]) => [ch, msgs.length])
+      ),
+      proxyMode: !ocDirect,
+      provider: 'openclaw',
+    }
+
+    // Annotate blocker age state
+    const enrichedBlockers: Blocker[] = (allBlockers.length ? allBlockers.slice(0, 40) : seedBlockers).map((b) => ({
+      ...b,
+      ageState: blockerAge(b.openedAt)
+    }))
+
+    const runningAgents = agents.filter((a) => a.state === 'Running').length
+    const criticalAlerts = enrichedBlockers.filter((b) => !b.resolved && b.ageState === 'critical').length
+    const portfolioHealth = computeHealth(projects, openBlockerCount, criticalAlerts, runningAgents, Math.max(agents.length, 1))
 
     return {
       projects,
-      tasks: derived.tasks.length ? derived.tasks : seedTasks,
-      agents,
-      blockers: blockers.length ? blockers : seedBlockers,
-      activities: derived.activities.length ? derived.activities : seedActivities,
-      kpis
+      tasks: allTasks.length ? allTasks.slice(0, 60) : seedTasks,
+      agents: agents.length ? agents : seedAgents,
+      blockers: enrichedBlockers,
+      activities: allActivities.length ? allActivities.slice(0, 80) : seedActivities,
+      kpis,
+      milestones: seedMilestones,
+      portfolioHealth,
+      stale: anyStale,
+      staleAgeMs: anyStale ? maxStaleAge : undefined,
     }
   }
 
@@ -243,13 +485,16 @@ class SupabaseDataSource implements DashboardDataSource {
       if (result.error) throw result.error
     }
 
+    const bl = ((blockers.data ?? []) as any[]).map((b: any) => ({ ...b, ageState: blockerAge(b.openedAt ?? b.opened_at) }))
     return {
       projects: (projects.data ?? []) as any,
       tasks: (tasks.data ?? []) as any,
       agents: (agents.data ?? []) as any,
-      blockers: (blockers.data ?? []) as any,
+      blockers: bl,
       activities: (activities.data ?? []) as any,
-      kpis: (kpis.data ?? []) as any
+      kpis: (kpis.data ?? []) as any,
+      milestones: seedMilestones,
+      portfolioHealth: computeHealth((projects.data ?? []) as any, bl.filter((b: any) => !b.resolved).length, 0, 1, 1)
     }
   }
 
@@ -276,13 +521,16 @@ class MockDataSource implements DashboardDataSource {
   readonly name = 'mock' as const
 
   async listDashboardData(): Promise<DashboardData> {
+    const bl = seedBlockers.map((b) => ({ ...b, ageState: blockerAge(b.openedAt) }))
     return {
       projects: seedProjects,
       tasks: seedTasks,
       agents: seedAgents,
-      blockers: seedBlockers,
+      blockers: bl,
       activities: seedActivities,
-      kpis: seedKpis
+      kpis: seedKpis,
+      milestones: seedMilestones,
+      portfolioHealth: computeHealth(seedProjects, bl.filter((b) => !b.resolved).length, 0, 2, 4)
     }
   }
 

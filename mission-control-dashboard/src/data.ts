@@ -4,6 +4,7 @@ import type {
   Blocker,
   DiscordSyncEvent,
   KPI,
+  Milestone,
   Project,
   Task
 } from './models'
@@ -13,80 +14,81 @@ const at = (minsAgo: number) => new Date(now.getTime() - minsAgo * 60000).toISOS
 const dueIn = (minsFromNow: number) => new Date(now.getTime() + minsFromNow * 60000).toISOString()
 
 export const seedProjects: Project[] = [
-  { id: 'p1', name: 'Resort Tracker Mobile', owner: 'Ly', status: 'On Track', progressPct: 68, targetDate: '2026-03-22' },
-  { id: 'p2', name: 'Mission Control Dashboard', owner: 'Build Forge', status: 'At Risk', progressPct: 54, targetDate: '2026-03-12' }
+  {
+    id: 'p1', name: 'Resort Tracker Mobile', owner: 'heng', status: 'On Track',
+    stage: 'MVP', progressPct: 68, targetDate: '2026-03-22',
+    lastUpdatedAt: at(20), openBlockers: 1, channelId: '1477564416747634729'
+  },
+  {
+    id: 'p2', name: 'Mission Control Dashboard', owner: 'heng', status: 'At Risk',
+    stage: 'Alpha', progressPct: 54, targetDate: '2026-03-12',
+    lastUpdatedAt: at(5), openBlockers: 2, channelId: '1476954160376315975'
+  },
+  {
+    id: 'p3', name: 'Growth Lab', owner: 'growth-lab', status: 'Active',
+    stage: 'Research', progressPct: 20, targetDate: '2026-04-01',
+    lastUpdatedAt: at(120), openBlockers: 0, channelId: '1476954222598815814'
+  }
 ]
 
 export const seedTasks: Task[] = [
   {
-    id: 't1',
-    title: 'Wire Firestore schema migration checks',
-    projectId: 'p1',
-    assignee: 'Agent Nova',
-    status: 'In Progress',
-    priority: 'P1',
-    dueAt: dueIn(80),
-    slaMinutes: 120,
-    createdAt: at(90),
-    updatedAt: at(20)
+    id: 't1', title: 'Wire Firestore schema migration checks', projectId: 'p1',
+    assignee: 'heng', status: 'In Progress', priority: 'P1',
+    dueAt: dueIn(80), slaMinutes: 120, createdAt: at(90), updatedAt: at(20)
   },
   {
-    id: 't2',
-    title: 'Implement dashboard task board interactions',
-    projectId: 'p2',
-    assignee: 'Agent Flux',
-    status: 'Todo',
-    priority: 'P1',
-    dueAt: dueIn(150),
-    slaMinutes: 180,
-    createdAt: at(40),
-    updatedAt: at(40)
+    id: 't2', title: 'Implement dashboard task board interactions', projectId: 'p2',
+    assignee: 'heng', status: 'Todo', priority: 'P1',
+    dueAt: dueIn(150), slaMinutes: 180, createdAt: at(40), updatedAt: at(40)
   },
   {
-    id: 't3',
-    title: 'Add blocker alert routing',
-    projectId: 'p2',
-    assignee: 'Agent Pulse',
-    status: 'Review',
-    priority: 'P0',
-    dueAt: dueIn(-15),
-    slaMinutes: 60,
-    createdAt: at(130),
-    updatedAt: at(10)
+    id: 't3', title: 'Add blocker alert routing', projectId: 'p2',
+    assignee: 'heng', status: 'Review', priority: 'P0',
+    dueAt: dueIn(-15), slaMinutes: 60, createdAt: at(130), updatedAt: at(10)
   }
 ]
 
 export const seedAgents: AgentStatus[] = [
-  { id: 'a1', name: 'Agent Nova', state: 'Running', queueDepth: 3, successRatePct: 94, heartbeatAt: at(1) },
-  { id: 'a2', name: 'Agent Flux', state: 'Idle', queueDepth: 1, successRatePct: 88, heartbeatAt: at(4) },
-  { id: 'a3', name: 'Agent Pulse', state: 'Blocked', queueDepth: 2, successRatePct: 81, heartbeatAt: at(7) }
+  {
+    id: 'a1', name: '🔨 build-forge', state: 'Running', queueDepth: 3, successRatePct: 94,
+    heartbeatAt: at(1), currentTask: 'Mission Control Dashboard implementation', slaState: 'on-time',
+    channelOwnership: ['#coder', '#resort-tracker']
+  },
+  {
+    id: 'a2', name: '🎯 main (manager)', state: 'Running', queueDepth: 1, successRatePct: 98,
+    heartbeatAt: at(4), currentTask: 'Orchestrating agents', slaState: 'on-time',
+    channelOwnership: ['#mission-control', '#ops-monitor']
+  },
+  {
+    id: 'a3', name: '📡 ops-monitor', state: 'Idle', queueDepth: 0, successRatePct: 90,
+    heartbeatAt: at(15), currentTask: undefined, slaState: 'on-time',
+    channelOwnership: ['#ops-monitor']
+  },
+  {
+    id: 'a4', name: '🌱 growth-lab', state: 'Idle', queueDepth: 0, successRatePct: 85,
+    heartbeatAt: at(60), currentTask: undefined, slaState: 'unknown',
+    channelOwnership: ['#growth-lab']
+  }
 ]
 
 export const seedBlockers: Blocker[] = [
   {
-    id: 'b1',
-    title: 'Facebook API app review pending',
-    severity: 'High',
-    owner: 'Ly',
-    openedAt: at(1500),
-    projectId: 'p1',
-    resolved: false
+    id: 'b1', title: 'Facebook API app review pending', severity: 'High', owner: 'Ly',
+    dependencyOwner: 'Meta/Facebook', requiredDecision: 'App review approval',
+    openedAt: at(1500), projectId: 'p1', resolved: false, ageState: 'critical'
   },
   {
-    id: 'b2',
-    title: 'Missing Discord bot permission in #resort-tracker',
-    severity: 'Critical',
-    owner: 'Ops',
-    openedAt: at(35),
-    projectId: 'p2',
-    resolved: false
+    id: 'b2', title: 'ACP runtime acpx exited code 1 — Claude Code unavailable', severity: 'Critical',
+    owner: 'mini', dependencyOwner: 'openclaw (mini)', requiredDecision: 'Gateway restart / acpx fix',
+    openedAt: at(90), projectId: 'p2', resolved: false, ageState: 'warning'
   }
 ]
 
 export const seedActivities: Activity[] = [
-  { id: 'ac1', actor: 'Agent Nova', action: 'Deployed', context: 'Staging build v0.4.2', at: at(60), level: 'info' },
-  { id: 'ac2', actor: 'Ly', action: 'Reviewed', context: 'Phase A checklist', at: at(45), level: 'info' },
-  { id: 'ac3', actor: 'Alert Engine', action: 'Escalated', context: 'Task t3 breached SLA', at: at(8), level: 'warn' }
+  { id: 'ac1', actor: 'heng', action: 'Committed', context: 'feat: full OpenClaw live integration (75c3e61)', at: at(30), level: 'info', projectId: 'p2' },
+  { id: 'ac2', actor: 'mini', action: 'Dispatched', context: 'Mission Control Dashboard v1 full build order', at: at(15), level: 'info', projectId: 'p2' },
+  { id: 'ac3', actor: 'Alert Engine', action: 'Escalated', context: 'Task t3 breached SLA', at: at(8), level: 'warn', projectId: 'p2' }
 ]
 
 export const seedKpis: KPI[] = [
@@ -96,19 +98,14 @@ export const seedKpis: KPI[] = [
   { id: 'k4', label: 'Cycle Time', value: 2.8, unit: 'd', trend: 'down', target: 2.5 }
 ]
 
+export const seedMilestones: Milestone[] = [
+  { id: 'm1', projectId: 'p1', title: 'Firebase auth wired', dueAt: at(-2880), status: 'done' },
+  { id: 'm2', projectId: 'p1', title: 'Receipt upload flow', dueAt: dueIn(2880), status: 'pending' },
+  { id: 'm3', projectId: 'p2', title: 'Live OpenClaw integration', dueAt: at(-60), status: 'done' },
+  { id: 'm4', projectId: 'p2', title: 'v1 Release', dueAt: dueIn(10080), status: 'pending' }
+]
+
 export const seedSyncEvents: DiscordSyncEvent[] = [
-  {
-    id: 's1',
-    channel: '#coder',
-    kind: 'task_update',
-    payload: 'Task t1 moved to In Progress by Agent Nova',
-    syncedAt: at(12)
-  },
-  {
-    id: 's2',
-    channel: '#resort-tracker',
-    kind: 'blocker_opened',
-    payload: 'Critical blocker b2 opened',
-    syncedAt: at(9)
-  }
+  { id: 's1', channel: '#coder', kind: 'task_update', payload: 'heng DONE commit 75c3e61', syncedAt: at(30) },
+  { id: 's2', channel: '#resort-tracker', kind: 'blocker_opened', payload: 'Facebook API review pending', syncedAt: at(90) }
 ]

@@ -1,12 +1,17 @@
-import type { Activity, AgentStatus, Blocker, KPI, Project, Task, TaskStatus } from '../models'
+import type { Activity, AgentStatus, Blocker, KPI, Milestone, PortfolioHealth, Project, Task, TaskStatus } from '../models'
 
 export interface DashboardData {
+  /** True when data was served from stale cache due to 429/5xx */
+  stale?: boolean
+  staleAgeMs?: number
   projects: Project[]
   tasks: Task[]
   agents: AgentStatus[]
   blockers: Blocker[]
   activities: Activity[]
   kpis: KPI[]
+  milestones: Milestone[]
+  portfolioHealth: PortfolioHealth
 }
 
 export interface DashboardDataSource {
