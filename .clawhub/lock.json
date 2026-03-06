@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "skills": {
+    "frontend-design": {
+      "version": "1.0.0",
+      "installedAt": 1772455162627
+    },
+    "self-improving-agent": {
+      "version": "1.0.11",
+      "installedAt": 1772615764235
+    },
+    "agent-browser": {
+      "version": "0.2.0",
+      "installedAt": 1772615767563
+    },
+    "proactive-agent": {
+      "version": "3.1.0",
+      "installedAt": 1772616369109
+    }
+  }
+}

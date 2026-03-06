@@ -1,5 +1,5 @@
 import { seedActivities, seedAgents, seedBlockers, seedKpis, seedMilestones, seedProjects, seedTasks } from '../data'
-import { isSupabaseConfigured, supabase } from '../lib/supabase'
+import { isSupabaseReady, getSupabaseClient } from '../lib/supabase'
 import { hardenedFetch, cacheSet, cacheGet, circuitSnapshot } from '../lib/fetch-hardening'
 import { gateway } from '../lib/gateway'
 import type { PollClass } from '../lib/gateway'
@@ -201,6 +201,61 @@ function deriveFromMessages(
         projectId,
         resolved: true
       })
+    }
+
+    // Parse REVIEW_REQUEST packets
+    if (/\[REVIEW_REQUEST\]/i.test(text)) {
+      tasks.push({
+        id: `task-review-${channelLabel}-${idx}`,
+        title: `[REVIEW] ${text.slice(0, 60)}`,
+        projectId,
+        assignee: actor,
+        status: 'Peer Review',
+        priority: 'P0',
+        dueAt: nowIso,
+        slaMinutes: 15,
+        createdAt: tsIso,
+        updatedAt: tsIso,
+      })
+    }
+
+    // Parse PASS / CHANGES_REQUIRED verdicts
+    if (/\bPASS\b\s*✅/i.test(text) || /^\*\*PASS\*\*/i.test(text)) {
+      activities.push({
+        id: `verdict-pass-${channelLabel}-${idx}`,
+        actor,
+        action: 'Review Verdict: PASS',
+        context: `[${channelLabel}] ${text.slice(0, 100)}`,
+        at: tsIso,
+        level: 'info',
+        evidenceUrl: m?.id ? `discord://msg/${m.id}` : undefined,
+      })
+    }
+    if (/\bCHANGES_REQUIRED\b/i.test(text)) {
+      activities.push({
+        id: `verdict-changes-${channelLabel}-${idx}`,
+        actor,
+        action: 'Review Verdict: CHANGES_REQUIRED',
+        context: `[${channelLabel}] ${text.slice(0, 100)}`,
+        at: tsIso,
+        level: 'warn',
+        evidenceUrl: m?.id ? `discord://msg/${m.id}` : undefined,
+      })
+    }
+
+    // Parse commit references
+    if (/\bcommit[:\s`]*([a-f0-9]{7,40})/i.test(text)) {
+      const commitMatch = /\bcommit[:\s`]*([a-f0-9]{7,40})/i.exec(text)
+      if (commitMatch) {
+        activities.push({
+          id: `commit-${channelLabel}-${idx}`,
+          actor,
+          action: `Commit: ${commitMatch[1]}`,
+          context: `[${channelLabel}] ${text.slice(0, 80)}`,
+          at: tsIso,
+          level: 'info',
+        })
+      }
     }
   })
 
@@ -560,15 +615,21 @@ function mapActivity(row: any): any {
 class SupabaseDataSource implements DashboardDataSource {
   readonly name = 'supabase' as const
 
+  private get client() {
+    const c = getSupabaseClient()
+    if (!c) throw new Error('Supabase client not initialized')
+    return c
+  }
+
   async listDashboardData(): Promise<DashboardData> {
-    if (!supabase) throw new Error('Supabase client not initialized')
+    const sb = this.client
 
     const [projectsRes, tasksRes, agentsRes, blockersRes, activitiesRes] = await Promise.all([
-      supabase.from('projects').select('*').order('name'),
-      supabase.from('tasks').select('*').order('updated_at', { ascending: false }).limit(60),
-      supabase.from('agents').select('*').order('name'),
-      supabase.from('blockers').select('*').order('created_at', { ascending: false }),
-      supabase.from('activities').select('*').order('at', { ascending: false }).limit(100),
+      sb.from('projects').select('*').order('name'),
+      sb.from('tasks').select('*').order('updated_at', { ascending: false }).limit(60),
+      sb.from('agents').select('*').order('name'),
+      sb.from('blockers').select('*').order('created_at', { ascending: false }),
+      sb.from('activities').select('*').order('at', { ascending: false }).limit(100),
     ])
 
     for (const result of [projectsRes, tasksRes, agentsRes, blockersRes, activitiesRes]) {
@@ -595,8 +656,9 @@ class SupabaseDataSource implements DashboardDataSource {
   }
 
   async updateTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
-    if (!supabase) return
-    const { error } = await supabase.from('tasks').update({
+    const sb = getSupabaseClient()
+    if (!sb) return
+    const { error } = await sb.from('tasks').update({
       status,
       last_transition: new Date().toISOString(),
       transition_count: undefined,  // let DB handle via trigger or client increment
@@ -605,8 +667,9 @@ class SupabaseDataSource implements DashboardDataSource {
   }
 
   async resolveBlocker(blockerId: string): Promise<void> {
-    if (!supabase) return
-    const { error } = await supabase.from('blockers').update({
+    const sb = getSupabaseClient()
+    if (!sb) return
+    const { error } = await sb.from('blockers').update({
       status: 'Resolved',
       resolved_at: new Date().toISOString(),
     }).eq('id', blockerId)
@@ -614,8 +677,9 @@ class SupabaseDataSource implements DashboardDataSource {
   }
 
   async appendActivity(input: Omit<Activity, 'id' | 'at'> & { at?: string }): Promise<void> {
-    if (!supabase) return
-    const { error } = await supabase.from('activities').insert({
+    const sb = getSupabaseClient()
+    if (!sb) return
+    const { error } = await sb.from('activities').insert({
       actor: input.actor,
       action: input.action,
       context: input.context,
@@ -655,6 +719,6 @@ export const dataSource: DashboardDataSource =
     ? new OpenClawDataSource()
     : provider === 'mock'
       ? new MockDataSource()
-      : provider === 'supabase' && isSupabaseConfigured
+      : provider === 'supabase' && isSupabaseReady()
         ? new SupabaseDataSource()
         : new OpenClawDataSource()
