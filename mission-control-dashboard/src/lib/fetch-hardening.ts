@@ -121,7 +121,94 @@ export function singleFlight<T>(key: string, factory: () => Promise<T>): Promise
   return promise
 }
 
-// ─── 4. Hardened fetch wrapper ────────────────────────────────────────────────
+// ─── 4. Circuit Breaker ───────────────────────────────────────────────────────
+
+export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN'
+
+export interface CircuitBreaker {
+  state: CircuitState
+  failStreak: number
+  openedAt: number        // epoch ms when opened
+  halfOpenAt: number      // epoch ms when transitioned to HALF_OPEN
+  successInHalfOpen: number
+}
+
+const CIRCUIT_OPEN_THRESHOLD   = 3        // consecutive failures before OPEN
+const CIRCUIT_RESET_MS         = 60_000   // time in OPEN before trying HALF_OPEN
+const CIRCUIT_HALF_OPEN_PASS   = 1        // successes in HALF_OPEN before CLOSED
+
+/** Core endpoints that always bypass the circuit breaker */
+const CORE_TOOLS = new Set(['sessions_list'])
+
+const breakers = new Map<string, CircuitBreaker>()
+
+function getBreaker(key: string): CircuitBreaker {
+  if (!breakers.has(key)) {
+    breakers.set(key, { state: 'CLOSED', failStreak: 0, openedAt: 0, halfOpenAt: 0, successInHalfOpen: 0 })
+  }
+  return breakers.get(key)!
+}
+
+/** Returns true if request should be blocked by circuit breaker */
+export function circuitIsOpen(key: string, tool?: string): boolean {
+  // Core tools always pass
+  if (tool && CORE_TOOLS.has(tool)) return false
+
+  const cb = getBreaker(key)
+  const now = Date.now()
+
+  if (cb.state === 'CLOSED') return false
+
+  if (cb.state === 'OPEN') {
+    if (now - cb.openedAt >= CIRCUIT_RESET_MS) {
+      cb.state = 'HALF_OPEN'
+      cb.halfOpenAt = now
+      cb.successInHalfOpen = 0
+      return false   // allow one probe through
+    }
+    return true      // still blocked
+  }
+
+  // HALF_OPEN — allow through (probe)
+  return false
+}
+
+/** Call after a successful fetch to update circuit state */
+export function circuitOnSuccess(key: string): void {
+  const cb = getBreaker(key)
+  if (cb.state === 'HALF_OPEN') {
+    cb.successInHalfOpen++
+    if (cb.successInHalfOpen >= CIRCUIT_HALF_OPEN_PASS) {
+      cb.state = 'CLOSED'
+      cb.failStreak = 0
+    }
+  } else {
+    cb.state = 'CLOSED'
+    cb.failStreak = 0
+  }
+}
+
+/** Call after a failed fetch to update circuit state */
+export function circuitOnFailure(key: string): void {
+  const cb = getBreaker(key)
+  cb.failStreak++
+  if (cb.state === 'HALF_OPEN' || cb.failStreak >= CIRCUIT_OPEN_THRESHOLD) {
+    cb.state = 'OPEN'
+    cb.openedAt = Date.now()
+  }
+}
+
+/** Get snapshot of all breaker states for UI display */
+export function circuitSnapshot(): Array<{ key: string; state: CircuitState; failStreak: number; reopensInMs: number }> {
+  return Array.from(breakers.entries()).map(([key, cb]) => ({
+    key,
+    state: cb.state,
+    failStreak: cb.failStreak,
+    reopensInMs: cb.state === 'OPEN' ? Math.max(0, CIRCUIT_RESET_MS - (Date.now() - cb.openedAt)) : 0,
+  }))
+}
+
+// ─── 5. Hardened fetch wrapper ────────────────────────────────────────────────
 
 export type FetchStatus = 'ok' | 'stale' | 'error'
 
@@ -131,20 +218,38 @@ export interface HardenedResult<T> {
   staleAgeMs?: number
   error?: Error
   is429?: boolean
+  circuitOpen?: boolean
 }
 
 /**
- * Hardened fetch with single-flight + cache fallback.
+ * Hardened fetch: circuit breaker + single-flight + cache fallback.
  * @param key      Cache/dedupe key (e.g. tool name)
  * @param factory  Async function that performs the actual fetch
+ * @param tool     Tool name for core-bypass check
  */
 export async function hardenedFetch<T>(
   key: string,
-  factory: () => Promise<T>
+  factory: () => Promise<T>,
+  tool?: string
 ): Promise<HardenedResult<T>> {
+  // Circuit breaker check — skip non-critical endpoints when open
+  if (circuitIsOpen(key, tool)) {
+    const cached = cacheGet<T>(key)
+    if (cached.hit) {
+      return {
+        data: cached.data,
+        status: 'stale',
+        staleAgeMs: cached.stale ? cached.ageMs : 0,
+        circuitOpen: true,
+      }
+    }
+    return { data: null, status: 'error', error: new Error('Circuit open — endpoint paused'), circuitOpen: true }
+  }
+
   try {
     const data = await singleFlight(key, factory)
     cacheSet(key, data)
+    circuitOnSuccess(key)
     return { data, status: 'ok' }
   } catch (err: any) {
     const msg: string = err?.message ?? ''
@@ -152,8 +257,9 @@ export async function hardenedFetch<T>(
     const is429 = status === 429 || msg.includes('429') || /rate.?limit/i.test(msg)
     const is5xx = status >= 500
 
-    // On 429 or 5xx, try stale cache
     if (is429 || is5xx) {
+      circuitOnFailure(key)
+      // Return stale cache if available
       const cached = cacheGet<T>(key)
       if (cached.hit) {
         return {

@@ -1,6 +1,6 @@
 import { seedActivities, seedAgents, seedBlockers, seedKpis, seedMilestones, seedProjects, seedTasks } from '../data'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
-import { hardenedFetch, cacheSet, cacheGet } from '../lib/fetch-hardening'
+import { hardenedFetch, cacheSet, cacheGet, circuitSnapshot } from '../lib/fetch-hardening'
 import type { Activity, BlockerAge, Blocker, Milestone, PortfolioHealth, Project, Task, TaskStatus } from '../models'
 import type { DashboardData, DashboardDataSource } from './types'
 
@@ -104,7 +104,7 @@ async function ocInvoke<T>(tool: string, args: Record<string, any> = {}): Promis
 /** Hardened invoke that also surfaces stale metadata to the caller */
 async function ocInvokeWithMeta<T>(tool: string, args: Record<string, any> = {}) {
   const cacheKey = `oc:${tool}:${JSON.stringify(args)}`
-  return hardenedFetch<T>(cacheKey, () => ocInvokeRaw<T>(tool, args))
+  return hardenedFetch<T>(cacheKey, () => ocInvokeRaw<T>(tool, args), tool)
 }
 
 function asArray<T>(v: any): T[] {
@@ -435,6 +435,7 @@ class OpenClawDataSource implements DashboardDataSource {
       portfolioHealth,
       stale: anyStale,
       staleAgeMs: anyStale ? maxStaleAge : undefined,
+      circuitOpenCount: circuitSnapshot().filter((c) => c.state === 'OPEN').length,
     }
   }
 

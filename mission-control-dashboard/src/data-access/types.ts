@@ -4,6 +4,8 @@ export interface DashboardData {
   /** True when data was served from stale cache due to 429/5xx */
   stale?: boolean
   staleAgeMs?: number
+  /** Circuit breaker snapshot for non-critical endpoints */
+  circuitOpenCount?: number
   projects: Project[]
   tasks: Task[]
   agents: AgentStatus[]

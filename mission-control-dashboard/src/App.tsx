@@ -8,7 +8,9 @@ import { buildHeartbeatMonitor, fmtElapsed } from './lib/heartbeat-monitor'
 import { MISSION } from './lib/mission'
 import { activitiesToTimeline, groupByDate, filterTimeline, KIND_ICONS, KIND_COLORS } from './lib/timeline'
 import { deriveNotifications, buildManagerSummary } from './lib/notifications'
-import { createPollingState, nextPollInterval, POLL_NORMAL_MS } from './lib/fetch-hardening'
+import { createPollingState, nextPollInterval, POLL_NORMAL_MS, circuitSnapshot } from './lib/fetch-hardening'
+import { runAllTests } from './lib/acceptance-tests'
+import type { TestResult } from './lib/acceptance-tests'
 import type { Activity, AlertItem, AgentStatus, Blocker, DiscordSyncEvent, KPI, Milestone, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
 import { TASK_TRANSITIONS, TASK_STATUS_ORDER } from './models'
 
@@ -114,6 +116,9 @@ export default function App() {
   const [rateLimitCooldown, setRateLimitCooldown] = useState(0) // seconds remaining
   const [lastSuccess, setLastSuccess] = useState<string>('') // ISO of last successful poll
   const [staleData, setStaleData] = useState(false) // data served from cache
+  const [circuitOpenCount, setCircuitOpenCount] = useState(0)
+  const [testResults, setTestResults] = useState<TestResult[] | null>(null)
+  const [testRunning, setTestRunning] = useState(false)
   const pollingState = useRef(createPollingState())
   const [lastRefreshed, setLastRefreshed] = useState('')
   const [countdown, setCountdown] = useState(REFRESH_INTERVAL)
@@ -147,6 +152,7 @@ export default function App() {
         setHealth(data.portfolioHealth)
         setLastRefreshed(new Date().toISOString())
         setStaleData(data.stale ?? false)
+        setCircuitOpenCount(data.circuitOpenCount ?? 0)
         if (!data.stale) {
           setLastSuccess(new Date().toISOString())
           setError(null)
@@ -1114,13 +1120,41 @@ export default function App() {
                 <li><label>Portfolio health</label><span className={`pill ${health.score >= 75 ? 'ok' : health.score >= 50 ? 'warning' : 'danger'}`}>{health.score}/100</span></li>
                 <li><label>Open blockers</label><span className={`pill ${stats.openBlockers > 0 ? 'danger' : 'ok'}`}>{stats.openBlockers}</span></li>
                 <li><label>Tasks done</label><span>{stats.doneCount}</span></li>
+                <li><label>Stale cache active</label><span className={`pill ${staleData ? 'warning' : 'ok'}`}>{staleData ? 'yes' : 'no'}</span></li>
+                <li><label>Circuits open</label><span className={`pill ${circuitOpenCount > 0 ? 'warning' : 'ok'}`}>{circuitOpenCount}</span></li>
+                <li><label>Last success</label><span>{lastSuccess ? fmtTime(lastSuccess) : '—'}</span></li>
+                <li><label>Poll interval</label><span className="pill info">{countdown}s</span></li>
                 <li><label>Reporting cadence</label><span>≤15 min</span></li>
-                <li><label>Pin behavior</label><span>Pin on in-progress, unpin on done</span></li>
                 <li><label>Alert engine</label><span className="pill ok">active ({alerts.length} alerts)</span></li>
               </ul>
               <div className="row" style={{ marginTop: '1rem' }}>
                 <button onClick={() => setDenseMode((v) => !v)}>{denseMode ? 'Switch to comfort' : 'Switch to dense'}</button>
               </div>
+            </Panel>
+
+            <Panel title="🧪 Acceptance Tests — Rate-Limit Hardening" right={
+              <button
+                onClick={async () => { setTestRunning(true); const r = await runAllTests(); setTestResults(r); setTestRunning(false) }}
+                disabled={testRunning}
+              >{testRunning ? '⏳ Running…' : '▶ Run Tests'}</button>
+            }>
+              {!testResults && !testRunning && <p className="muted">Click Run Tests to validate rate-limit hardening (T1–T7).</p>}
+              {testRunning && <p className="muted">Running acceptance tests…</p>}
+              {testResults && (
+                <ul className="tight test-list">
+                  {testResults.map((r) => (
+                    <li key={r.name} className={`test-row ${r.pass ? 'pass' : 'fail'}`}>
+                      <span className={`pill ${r.pass ? 'ok' : 'danger'}`}>{r.pass ? 'PASS' : 'FAIL'}</span>
+                      <span className="test-name">{r.name}</span>
+                      <span className="test-ms">{r.durationMs}ms</span>
+                      {!r.pass && <span className="test-detail">{r.detail}</span>}
+                    </li>
+                  ))}
+                  <li className="test-summary">
+                    {testResults.filter((r) => r.pass).length}/{testResults.length} passed
+                  </li>
+                </ul>
+              )}
             </Panel>
           </div>
         )
@@ -1201,6 +1235,12 @@ export default function App() {
         {!rateLimited && staleData && (
           <div className="banner stale">
             📦 Stale cache served — live data temporarily unavailable. Auto-refreshing.
+            {circuitOpenCount > 0 && <span className="circuit-badge">🔌 {circuitOpenCount} endpoint{circuitOpenCount > 1 ? 's' : ''} paused (circuit open)</span>}
+          </div>
+        )}
+        {!rateLimited && !staleData && circuitOpenCount > 0 && (
+          <div className="banner degraded">
+            ⚡ Degraded mode — {circuitOpenCount} non-critical endpoint{circuitOpenCount > 1 ? 's' : ''} circuit-paused. Core data live. Auto-reopens on recovery.
           </div>
         )}
         {!rateLimited && error && <p className="banner error">⚠️ {error}</p>}
