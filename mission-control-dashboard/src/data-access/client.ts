@@ -132,13 +132,19 @@ function deriveFromMessages(
   const blockers: Blocker[] = []
   const activities: Activity[] = []
   const nowIso = new Date().toISOString()
+  // Track seen task hashes to deduplicate (same actor + same status keyword + similar text)
+  const seenTaskKeys = new Set<string>()
 
   messages.forEach((m, idx) => {
     const text = msgText(m)
     if (!text) return
+    // Skip rate-limit error spam
+    if (/⚠️ Agent failed before reply.*rate.limit/i.test(text)) return
     const ts = m?.timestamp ?? m?.createdAt ?? nowIso
     const tsIso = typeof ts === 'number' ? new Date(ts).toISOString() : ts
     const actor = msgActor(m)
+    const msgId = m?.id ?? `${channelLabel}-${idx}`
+    const authorId = m?.author?.id ?? m?.authorId ?? ''
 
     activities.push({
       id: `act-${channelLabel}-${idx}-${ts}`,
@@ -149,45 +155,53 @@ function deriveFromMessages(
       level: /blocked|error|fail/i.test(text) ? 'warn' : 'info'
     })
 
-    if (/\bSTARTED?\b/i.test(text) || /\bin progress\b/i.test(text)) {
+    // Helper: add task only if not duplicate
+    const addTask = (status: string, priority: string, title: string, sla: number) => {
+      const taskKey = `${actor}:${status}:${title.slice(0, 40).toLowerCase()}`
+      if (seenTaskKeys.has(taskKey)) return
+      seenTaskKeys.add(taskKey)
       tasks.push({
-        id: `task-${channelLabel}-${idx}`,
-        title: text.slice(0, 72),
+        id: `task-${status.toLowerCase().replace(/\s/g, '')}-${channelLabel}-${idx}`,
+        title,
         projectId,
         assignee: actor,
-        status: 'In Progress',
-        priority: 'P1',
+        status: status as TaskStatus,
+        priority: priority as any,
         dueAt: nowIso,
-        slaMinutes: 180,
+        slaMinutes: sla,
         createdAt: tsIso,
         updatedAt: tsIso
       })
     }
 
-    if (/\bDONE\b.*✅|✅.*\bDONE\b|\bDONE\b/i.test(text)) {
-      tasks.push({
-        id: `task-done-${channelLabel}-${idx}`,
-        title: text.slice(0, 72),
-        projectId,
-        assignee: actor,
-        status: 'Done',
-        priority: 'P2',
-        dueAt: nowIso,
-        slaMinutes: 180,
-        createdAt: tsIso,
-        updatedAt: tsIso
-      })
+    // Task status detection (priority order: most specific first)
+    if (/\[REVIEW_REQUEST\]/i.test(text)) {
+      addTask('Peer Review', 'P0', `[REVIEW] ${text.slice(0, 60)}`, 15)
+    } else if (/\bAPPROVED\b/i.test(text) && /\bPASS\b/i.test(text)) {
+      addTask('Approved', 'P1', text.slice(0, 72), 60)
+    } else if (/\bDONE\b.*✅|✅.*\bDONE\b|\bDONE\b/i.test(text)) {
+      addTask('Done', 'P2', text.slice(0, 72), 180)
+    } else if (/\bBLOCKED\b/i.test(text)) {
+      addTask('Blocked', 'P0', text.slice(0, 72), 60)
+    } else if (/\bSTARTED?\b/i.test(text) || /\bin progress\b/i.test(text)) {
+      addTask('In Progress', 'P1', text.slice(0, 72), 180)
+    } else if (/\bTODO\b|\bbacklog\b/i.test(text)) {
+      addTask('Todo', 'P2', text.slice(0, 72), 480)
     }
 
+    // Blocker detection
     if (/\bBLOCKED\b/i.test(text)) {
+      // Try to extract dependency owner from "need X" / "waiting on X" patterns
+      const depMatch = text.match(/(?:need|waiting on|blocked by)\s+(?:@)?(\w[\w-]*)/i)
       blockers.push({
         id: `blk-${channelLabel}-${idx}`,
         title: `[${channelLabel}] ${text.slice(0, 88)}`,
-        severity: /critical|urgent/i.test(text) ? 'Critical' : 'High',
+        severity: /critical|urgent|P0/i.test(text) ? 'Critical' : 'High',
         owner: actor,
         openedAt: tsIso,
         projectId,
-        resolved: false
+        resolved: false,
+        dependencyOwner: depMatch?.[1],
       })
     }
 
@@ -203,35 +217,20 @@ function deriveFromMessages(
       })
     }
 
-    // Parse REVIEW_REQUEST packets
-    if (/\[REVIEW_REQUEST\]/i.test(text)) {
-      tasks.push({
-        id: `task-review-${channelLabel}-${idx}`,
-        title: `[REVIEW] ${text.slice(0, 60)}`,
-        projectId,
-        assignee: actor,
-        status: 'Peer Review',
-        priority: 'P0',
-        dueAt: nowIso,
-        slaMinutes: 15,
-        createdAt: tsIso,
-        updatedAt: tsIso,
-      })
-    }
-
-    // Parse PASS / CHANGES_REQUIRED verdicts
-    if (/\bPASS\b\s*✅/i.test(text) || /^\*\*PASS\*\*/i.test(text)) {
+    // Parse PASS / CHANGES_REQUIRED verdicts (leng only for trusted verdicts)
+    const isLeng = authorId === '1479329707907612775'
+    if (isLeng && (/\bPASS\b\s*✅/i.test(text) || /^\*\*PASS\*\*/i.test(text))) {
       activities.push({
         id: `verdict-pass-${channelLabel}-${idx}`,
         actor,
-        action: 'Review Verdict: PASS',
+        action: 'Review Verdict: PASS ✅',
         context: `[${channelLabel}] ${text.slice(0, 100)}`,
         at: tsIso,
         level: 'info',
-        evidenceUrl: m?.id ? `discord://msg/${m.id}` : undefined,
+        evidenceUrl: msgId ? `discord://msg/${msgId}` : undefined,
       })
     }
-    if (/\bCHANGES_REQUIRED\b/i.test(text)) {
+    if (isLeng && /\bCHANGES_REQUIRED\b/i.test(text)) {
       activities.push({
         id: `verdict-changes-${channelLabel}-${idx}`,
         actor,
@@ -239,23 +238,34 @@ function deriveFromMessages(
         context: `[${channelLabel}] ${text.slice(0, 100)}`,
         at: tsIso,
         level: 'warn',
-        evidenceUrl: m?.id ? `discord://msg/${m.id}` : undefined,
+        evidenceUrl: msgId ? `discord://msg/${msgId}` : undefined,
       })
     }
 
     // Parse commit references
-    if (/\bcommit[:\s`]*([a-f0-9]{7,40})/i.test(text)) {
-      const commitMatch = /\bcommit[:\s`]*([a-f0-9]{7,40})/i.exec(text)
-      if (commitMatch) {
-        activities.push({
-          id: `commit-${channelLabel}-${idx}`,
-          actor,
-          action: `Commit: ${commitMatch[1]}`,
-          context: `[${channelLabel}] ${text.slice(0, 80)}`,
-          at: tsIso,
-          level: 'info',
-        })
-      }
+    const commitMatch = /\bcommit[:\s`]*([a-f0-9]{7,40})/i.exec(text)
+    if (commitMatch) {
+      activities.push({
+        id: `commit-${channelLabel}-${idx}`,
+        actor,
+        action: `Commit: ${commitMatch[1]}`,
+        context: `[${channelLabel}] ${text.slice(0, 80)}`,
+        at: tsIso,
+        level: 'info',
+      })
+    }
+
+    // Parse priority tags (P0/P1/P2)
+    const prioMatch = /\b(P[0-2])\b/.exec(text)
+    if (prioMatch && !/\bSTART\b|\bDONE\b|\bBLOCKED\b/i.test(text)) {
+      activities.push({
+        id: `prio-${channelLabel}-${idx}`,
+        actor,
+        action: `Priority: ${prioMatch[1]}`,
+        context: `[${channelLabel}] ${text.slice(0, 80)}`,
+        at: tsIso,
+        level: prioMatch[1] === 'P0' ? 'warn' : 'info',
+      })
     }
   })
 
