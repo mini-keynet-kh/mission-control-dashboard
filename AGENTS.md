@@ -219,3 +219,15 @@ For any non-trivial task:
 4) Post DONE update with proof-of-work (changed files, commit hash, test/build result).
 5) For long-running tasks, pin active in-progress message; unpin when fully complete.
 6) No silent execution.
+
+## Persistent Rule: No-Interrupt Rate-Limit Handling (Claude ACP)
+When API/model rate limits occur during coding, do NOT interrupt workflow or downgrade coding quality/model.
+
+Mandatory behavior:
+1) Keep task state IN_PROGRESS while retries are within budget.
+2) Use automatic retry with backoff+jitter: 20s -> 45s -> 90s -> 180s (continue up to configured retry budget).
+3) Maintain one active coding run per thread (single-flight); queue follow-up steps.
+4) Keep model/function quality unchanged (no downgrade fallback unless explicitly approved by Ly).
+5) Post consolidated progress checkpoints on normal cadence (<=15 min), not noisy per-retry chatter.
+6) Escalate BLOCKED only after retry budget exhaustion.
+7) If same thread is repeatedly unstable, rotate to a fresh Claude ACP session and continue from last checkpoint.
