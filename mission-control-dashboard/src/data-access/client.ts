@@ -475,53 +475,154 @@ class OpenClawDataSource implements DashboardDataSource {
   }
 }
 
+// ─── Snake→Camel mappers ────────────────────────────────────────────────────
+
+function mapAgent(row: any): any {
+  return {
+    id: row.id,
+    name: row.name,
+    state: row.state ?? 'Idle',
+    queueDepth: row.queue_depth ?? 0,
+    successRatePct: row.success_rate_pct ?? 0,
+    heartbeatAt: row.heartbeat_at ?? row.created_at,
+    currentTask: row.current_task,
+    slaState: row.sla_state ?? 'unknown',
+    channelOwnership: row.channel_ownership ?? [],
+  }
+}
+
+function mapTask(row: any): any {
+  return {
+    id: row.id,
+    title: row.title,
+    projectId: row.project_id,
+    assignee: row.assignee,
+    status: row.status,
+    priority: row.priority,
+    dueAt: row.due_at,
+    slaMinutes: row.sla_minutes ?? 60,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    evidenceUrl: row.evidence_url,
+    dependencyOwner: row.dependency_owner,
+    lastTransition: row.last_transition,
+    transitionCount: row.transition_count ?? 0,
+    checkpointCount: row.checkpoint_count ?? 0,
+    proofArtifact: row.proof_artifact,
+    reviewRecord: row.review_record,
+    reviewRequestMessageId: row.review_request_message_id,
+    reviewRequestChannel: row.review_request_channel,
+  }
+}
+
+function mapProject(row: any): any {
+  return {
+    id: row.id,
+    name: row.name,
+    owner: row.owner,
+    status: row.status,
+    stage: row.stage,
+    progressPct: row.progress_pct ?? 0,
+    targetDate: row.target_date,
+    openBlockers: row.open_blockers ?? 0,
+    channelId: row.channel_id,
+    lastUpdatedAt: row.updated_at,
+  }
+}
+
+function mapBlocker(row: any): any {
+  return {
+    id: row.id,
+    title: row.title,
+    projectId: row.project_id,
+    owner: row.owner,
+    dependencyTarget: row.dependency_target,
+    severity: row.severity,
+    resolved: row.status === 'Resolved',
+    openedAt: row.created_at,
+    resolvedAt: row.resolved_at,
+    ageState: blockerAge(row.created_at),
+  }
+}
+
+function mapActivity(row: any): any {
+  return {
+    id: row.id,
+    actor: row.actor,
+    action: row.action,
+    context: row.context ?? '',
+    level: row.level ?? 'info',
+    evidenceUrl: row.evidence_url,
+    at: row.at,
+  }
+}
+
 class SupabaseDataSource implements DashboardDataSource {
   readonly name = 'supabase' as const
 
   async listDashboardData(): Promise<DashboardData> {
     if (!supabase) throw new Error('Supabase client not initialized')
 
-    const [projects, tasks, agents, blockers, activities, kpis] = await Promise.all([
+    const [projectsRes, tasksRes, agentsRes, blockersRes, activitiesRes] = await Promise.all([
       supabase.from('projects').select('*').order('name'),
-      supabase.from('tasks').select('*').order('updated_at', { ascending: false }),
+      supabase.from('tasks').select('*').order('updated_at', { ascending: false }).limit(60),
       supabase.from('agents').select('*').order('name'),
-      supabase.from('blockers').select('*').order('opened_at', { ascending: false }),
+      supabase.from('blockers').select('*').order('created_at', { ascending: false }),
       supabase.from('activities').select('*').order('at', { ascending: false }).limit(100),
-      supabase.from('kpis').select('*').order('label')
     ])
 
-    for (const result of [projects, tasks, agents, blockers, activities, kpis]) {
+    for (const result of [projectsRes, tasksRes, agentsRes, blockersRes, activitiesRes]) {
       if (result.error) throw result.error
     }
 
-    const bl = ((blockers.data ?? []) as any[]).map((b: any) => ({ ...b, ageState: blockerAge(b.openedAt ?? b.opened_at) }))
+    const projects = (projectsRes.data ?? []).map(mapProject)
+    const tasks = (tasksRes.data ?? []).map(mapTask)
+    const agents = (agentsRes.data ?? []).map(mapAgent)
+    const blockers = (blockersRes.data ?? []).map(mapBlocker)
+    const activities = (activitiesRes.data ?? []).map(mapActivity)
+    const openBlockerCount = blockers.filter((b: any) => !b.resolved).length
+
     return {
-      projects: (projects.data ?? []) as any,
-      tasks: (tasks.data ?? []) as any,
-      agents: (agents.data ?? []) as any,
-      blockers: bl,
-      activities: (activities.data ?? []) as any,
-      kpis: (kpis.data ?? []) as any,
+      projects,
+      tasks,
+      agents: agents.length ? agents : seedAgents,  // fallback to seed if DB empty
+      blockers,
+      activities,
+      kpis: seedKpis,  // KPIs computed client-side; no DB table needed
       milestones: seedMilestones,
-      portfolioHealth: computeHealth((projects.data ?? []) as any, bl.filter((b: any) => !b.resolved).length, 0, 1, 1)
+      portfolioHealth: computeHealth(projects, openBlockerCount, 0, 1, 1),
     }
   }
 
   async updateTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
     if (!supabase) return
-    const { error } = await supabase.from('tasks').update({ status }).eq('id', taskId)
+    const { error } = await supabase.from('tasks').update({
+      status,
+      last_transition: new Date().toISOString(),
+      transition_count: undefined,  // let DB handle via trigger or client increment
+    }).eq('id', taskId)
     if (error) throw error
   }
 
   async resolveBlocker(blockerId: string): Promise<void> {
     if (!supabase) return
-    const { error } = await supabase.from('blockers').update({ resolved: true }).eq('id', blockerId)
+    const { error } = await supabase.from('blockers').update({
+      status: 'Resolved',
+      resolved_at: new Date().toISOString(),
+    }).eq('id', blockerId)
     if (error) throw error
   }
 
   async appendActivity(input: Omit<Activity, 'id' | 'at'> & { at?: string }): Promise<void> {
     if (!supabase) return
-    const { error } = await supabase.from('activities').insert({ ...input, at: input.at ?? new Date().toISOString() })
+    const { error } = await supabase.from('activities').insert({
+      actor: input.actor,
+      action: input.action,
+      context: input.context,
+      level: input.level,
+      evidence_url: input.evidenceUrl,
+      at: input.at ?? new Date().toISOString(),
+    })
     if (error) throw error
   }
 }
