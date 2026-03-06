@@ -46,8 +46,34 @@ export interface ProofArtifact {
 export interface ReviewRecord {
   action: ReviewAction
   reviewer: string
+  reviewerId?: string           // Discord user id of reviewer
   comment?: string
   reviewedAt: string
+  sourceChannel?: string        // channel where verdict was posted
+  sourceChannelName?: string    // human-readable channel name
+  sourceMessageId?: string      // Discord message id of verdict
+  sourceThreadId?: string       // thread id if in a thread
+}
+
+/** Item 5: event-sourced audit entry — every transition stores provenance */
+export interface AuditEvent {
+  id: string                    // uuid / ts-based
+  taskId: string
+  projectId: string
+  fromStatus?: TaskStatus
+  toStatus: TaskStatus
+  actor: string                 // agent or user id
+  actorName: string
+  ts: string                    // ISO timestamp
+  // source provenance
+  sourceChannel?: string        // e.g. 'channel:1476954160376315975'
+  sourceChannelName?: string    // e.g. '#coder'
+  sourceMessageId?: string      // Discord message id
+  sourceThreadId?: string
+  sourceEventKind?: 'discord_message' | 'api_call' | 'ui_action' | 'heartbeat' | 'gate_pass'
+  // payload
+  note?: string
+  commitHash?: string
 }
 
 // P5: Mission statement
@@ -112,6 +138,11 @@ export interface Task {
   proofArtifact?: ProofArtifact     // required before Peer Review
   reviewRecord?: ReviewRecord        // required before Approved
   requiresProof?: boolean            // default true for In Progress → Peer Review
+  // Item 5: event-sourced audit trail
+  auditLog?: AuditEvent[]           // ordered list of all state transitions
+  // Item 6: review channel tracking
+  reviewRequestMessageId?: string   // Discord msg id of the [REVIEW_REQUEST] post
+  reviewRequestChannel?: string     // channel where review was posted
 }
 
 export interface AgentStatus {

@@ -7,6 +7,11 @@ import { buildTeamRegistry } from './lib/team-registry'
 import { buildAgentDetail, buildDependencyGraph, runPolicyChecks } from './lib/agent-control'
 import { checkGate, isReviewPending, routeToReview, announceDone, isLiveOnlyMode } from './lib/event-router'
 import type { GateResult } from './lib/event-router'
+import { auditTransition, auditForTask, auditRecent, sourceFromDiscord, channelName } from './lib/audit-store'
+import type { AuditEvent } from './models'
+import { startReviewerPoller, forceReviewerPoll } from './lib/reviewer-poller'
+import type { VerdictEvent } from './lib/reviewer-poller'
+import { SYNC_INTERVALS_MS } from './lib/sync-loop'
 import { buildHeartbeatMonitor, fmtElapsed } from './lib/heartbeat-monitor'
 import { MISSION } from './lib/mission'
 import { activitiesToTimeline, groupByDate, filterTimeline, KIND_ICONS, KIND_COLORS } from './lib/timeline'
@@ -136,6 +141,8 @@ export default function App() {
   const [circuitOpenCount, setCircuitOpenCount] = useState(0)
   const [gatewaySnap, setGatewaySnap] = useState<GatewaySnapshot | null>(null)
   const [gatewayMetrics, setGatewayMetrics] = useState<GatewayMetrics | null>(null)
+  const [auditLog, setAuditLog] = useState<AuditEvent[]>([])
+  const [verdictNotice, setVerdictNotice] = useState<string | null>(null)
   const [testResults, setTestResults] = useState<TestResult[] | null>(null)
   const [testRunning, setTestRunning] = useState(false)
   const pollingState = useRef(createPollingState())
@@ -242,6 +249,46 @@ export default function App() {
     }, 1000)
     return () => clearInterval(id)
   }, [lastRefreshed])
+
+  // Item 6: Reviewer poller — live verdict detection from #coder / #peer-review
+  useEffect(() => {
+    const stop = startReviewerPoller((verdict: VerdictEvent) => {
+      // Apply PASS/CHANGES_REQUIRED to matching task
+      setTasks((prev) => prev.map((t) => {
+        if (t.id !== verdict.taskId && !t.title.toLowerCase().includes(verdict.taskId)) return t
+        const updated = {
+          ...t,
+          reviewRecord: verdict.record,
+          status: verdict.record.action === 'PASS'
+            ? ('Approved' as const)
+            : ('In Progress' as const),
+          updatedAt: new Date().toISOString(),
+        }
+        // Emit audit event for this live verdict
+        auditTransition({
+          taskId: t.id,
+          projectId: t.projectId,
+          fromStatus: t.status,
+          toStatus: updated.status,
+          actor: verdict.record.reviewerId ?? 'leng',
+          actorName: verdict.record.reviewer,
+          sourceChannel: verdict.record.sourceChannel,
+          sourceChannelName: verdict.record.sourceChannelName,
+          sourceMessageId: verdict.record.sourceMessageId,
+          sourceEventKind: 'discord_message',
+          note: verdict.record.comment,
+        })
+        setAuditLog(auditRecent())
+        return updated
+      }))
+      const notice = verdict.record.action === 'PASS'
+        ? `✅ leng PASS verdict received for task \`${verdict.taskId}\` — moved to Approved`
+        : `⚠️ leng CHANGES_REQUIRED for task \`${verdict.taskId}\` — moved back to In Progress`
+      setVerdictNotice(notice)
+      setTimeout(() => setVerdictNotice(null), 10_000)
+    })
+    return stop
+  }, [])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -366,6 +413,21 @@ export default function App() {
     }, ...prev].slice(0, 80))
     try {
       await dataSource.updateTaskStatus(taskId, next)
+      // Item 5: emit audit event for this transition
+      const ae = auditTransition({
+        taskId: changed.id,
+        projectId: changed.projectId,
+        fromStatus: changed.status,
+        toStatus: next,
+        actor: 'heng',
+        actorName: '🔨 build-forge',
+        sourceChannel: 'channel:1476954160376315975',
+        sourceChannelName: '#coder',
+        sourceEventKind: next === 'Done' ? 'gate_pass' : 'ui_action',
+        note: next === 'Done' ? `Gate passed — reviewer PASS by ${changed.reviewRecord?.reviewer}` : undefined,
+        commitHash: changed.proofArtifact?.url,
+      })
+      setAuditLog(auditRecent())
       // Event Router: auto-post review request when task reaches Approved
       if (next === 'Approved') {
         routeToReview(changed).catch(() => {/* non-blocking */})
@@ -1048,6 +1110,27 @@ export default function App() {
       case 'Activity Log':
         return (
           <Panel title="📋 Activity Log — Live" right={<span className="pill info">{filteredActivities.length} events</span>}>
+            {auditLog.length > 0 && (
+              <details style={{ marginBottom: 12 }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--accent)' }}>
+                  🔍 Event-Sourced Audit Trail — {auditLog.length} transitions
+                </summary>
+                <div className="event-log" style={{ marginTop: 8 }}>
+                  {auditLog.slice(0, 50).map((ae) => (
+                    <div key={ae.id} className="event-row">
+                      <span className={`pill ${ae.toStatus === 'Done' ? 'ok' : ae.toStatus === 'Blocked' ? 'critical' : 'info'}`} style={{ fontSize: '0.65rem' }}>{ae.toStatus}</span>
+                      <span className="event-key">{ae.taskId}</span>
+                      {ae.fromStatus && <span className="muted" style={{ fontSize: '0.72rem' }}>{ae.fromStatus} →</span>}
+                      <span style={{ fontSize: '0.72rem' }}>{ae.actorName}</span>
+                      {ae.sourceChannelName && <span className="event-detail">via {ae.sourceChannelName}</span>}
+                      {ae.sourceMessageId && <span className="event-detail">msg:{ae.sourceMessageId.slice(-6)}</span>}
+                      {ae.sourceEventKind && <span className={`pill ${ae.sourceEventKind === 'gate_pass' ? 'ok' : ae.sourceEventKind === 'discord_message' ? 'info' : 'warning'}`} style={{ fontSize: '0.6rem' }}>{ae.sourceEventKind}</span>}
+                      <em className="ts" style={{ marginLeft: 'auto' }}>{fmtAgo(ae.ts)}</em>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
             <div className="activity-filters row">
               {['all', 'info', 'warn', 'error'].map((f) => (
                 <button key={f} className={activityFilter === f ? 'active-filter' : ''} onClick={() => setActivityFilter(f)}>{f}</button>
@@ -1393,6 +1476,38 @@ export default function App() {
       case 'Settings':
         return (
           <div className="grid two">
+            <Panel title="🔄 Real-time Sync Intervals">
+              <table className="gw-table" style={{ fontSize: '0.8rem', width: '100%' }}>
+                <thead><tr><th>Class</th><th>Base</th><th>Max</th><th>Use</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><span className="pill danger">critical</span></td>
+                    <td>{SYNC_INTERVALS_MS.critical.base / 1000}s</td>
+                    <td>{SYNC_INTERVALS_MS.critical.max / 1000}s</td>
+                    <td>Agent heartbeat, sessions_list</td>
+                  </tr>
+                  <tr>
+                    <td><span className="pill info">normal</span></td>
+                    <td>{SYNC_INTERVALS_MS.normal.base / 1000}s</td>
+                    <td>{SYNC_INTERVALS_MS.normal.max / 1000}s</td>
+                    <td>Task panels, channel reads, reviewer poller</td>
+                  </tr>
+                  <tr>
+                    <td><span className="pill warning">heavy</span></td>
+                    <td>{SYNC_INTERVALS_MS.heavy.base / 1000}s</td>
+                    <td>{SYNC_INTERVALS_MS.heavy.max / 1000}s</td>
+                    <td>Audit log, policy, docs</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div className="row" style={{ marginTop: 10 }}>
+                <button onClick={() => forceReviewerPoll()}>🔍 Force reviewer poll</button>
+                <button onClick={() => setAuditLog(auditRecent())}>📋 Refresh audit log</button>
+              </div>
+              <p style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: 8 }}>
+                Stale-cache served on 429/5xx — countdown shown in topbar. Intervals adapt via RequestGateway backoff.
+              </p>
+            </Panel>
             <Panel title="⚙️ OpenClaw Runtime">
               <ul className="settings-list">
                 <li><label>Provider</label><span className="pill ok">{stats.provider}</span></li>
@@ -1660,6 +1775,11 @@ export default function App() {
         {isLiveOnlyMode() && (
           <div className="banner live-only">
             🔴 Live-only mode — seed/static data disabled. All data from OpenClaw runtime.
+          </div>
+        )}
+        {verdictNotice && (
+          <div className={`banner ${verdictNotice.startsWith('✅') ? 'ok-banner' : 'warn-banner'}`}>
+            {verdictNotice}
           </div>
         )}
         {rateLimited && (
