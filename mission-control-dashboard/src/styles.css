@@ -258,6 +258,22 @@ small { font-size: 0.78rem; }
 .banner.stale { background: rgba(88,196,255,.06); border: 1px solid rgba(88,196,255,.2); border-radius: 8px; padding: 7px 14px; color: var(--accent); font-size: 0.82rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .banner.degraded .rl-sub { font-size: 0.72rem; color: var(--muted); flex-basis: 100%; }
 .gw-status-badge { font-size: 0.7rem; color: var(--muted); padding: 2px 0; }
+/* Metrics panel */
+.metrics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; }
+.metric-card { background: #0d1420; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; text-align: center; }
+.metric-card.metric-ok { border-color: rgba(88,214,141,.3); }
+.metric-card.metric-warn { border-color: rgba(246,199,96,.3); }
+.metric-card.metric-danger { border-color: rgba(255,122,122,.3); }
+.metric-value { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.metric-card.metric-ok .metric-value { color: var(--ok); }
+.metric-card.metric-warn .metric-value { color: var(--warn); }
+.metric-card.metric-danger .metric-value { color: var(--danger); }
+.metric-label { font-size: 0.65rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-top: 2px; }
+/* Event log */
+.event-log { max-height: 260px; overflow-y: auto; }
+.event-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 0; border-bottom: 1px solid rgba(39,48,74,.3); font-size: 0.78rem; }
+.event-key { font-weight: 600; }
+.event-detail { color: var(--muted); font-size: 0.72rem; }
 .gw-status-badge .ok { color: var(--ok); }
 .gw-status-badge .warn { color: var(--warn); }
 .gw-status-badge .danger { color: var(--danger); }

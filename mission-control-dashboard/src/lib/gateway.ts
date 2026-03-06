@@ -19,6 +19,8 @@
 
 // ─── Poll classes ─────────────────────────────────────────────────────────────
 
+import { metrics } from './gateway-metrics'
+
 export type PollClass = 'critical' | 'normal' | 'heavy'
 
 export const POLL_CLASS_TTL_MS: Record<PollClass, number> = {
@@ -43,7 +45,7 @@ export const CORE_BYPASS_TOOLS = new Set(['sessions_list'])
 const CIRCUIT_FAIL_THRESHOLD      = 3   // consecutive failures → OPEN
 const CIRCUIT_RESET_MS             = 60_000  // time OPEN before probe (HALF_OPEN)
 const CIRCUIT_HALF_OPEN_PASS       = 3   // consecutive successes needed to CLOSE (gradual recovery)
-const CIRCUIT_HALF_OPEN_PROBE_WAIT = 10_000  // ms between probes in HALF_OPEN
+const CIRCUIT_HALF_OPEN_PROBE_WAIT = 10_000  // TUNABLE — calibrate via metrics ring buffer (item 6); 3 probes × 10s = ≥30s recovery
 
 interface CircuitEntry {
   state: CircuitState
@@ -185,46 +187,43 @@ class RequestGateway {
 
     if (cb.state === 'HALF_OPEN') {
       cb.successStreak++
-      // Gradual recovery: need CIRCUIT_HALF_OPEN_PASS consecutive successes
       if (cb.successStreak >= CIRCUIT_HALF_OPEN_PASS) {
-        cb.state = 'CLOSED'
-        cb.failStreak = 0
-        cb.successStreak = 0
+        cb.state = 'CLOSED'; cb.failStreak = 0; cb.successStreak = 0
+        metrics.emit('breaker:close', key, `gradual recovery complete after ${CIRCUIT_HALF_OPEN_PASS} successes`)
+      } else {
+        metrics.emit('breaker:probe', key, `probe ${cb.successStreak}/${CIRCUIT_HALF_OPEN_PASS}`)
       }
-      // else remain in HALF_OPEN with successStreak accumulating
     } else if (cb.state === 'CLOSED') {
       cb.failStreak = 0
     }
 
-    // Reset backoff gradually (halve on each success, floor at 0)
     const bk = this.backoff.get(key)
-    if (bk) {
-      bk.failStreak = Math.max(0, Math.floor(bk.failStreak / 2))
-      bk.nextAllowedAt = 0
-    }
+    if (bk) { bk.failStreak = Math.max(0, Math.floor(bk.failStreak / 2)); bk.nextAllowedAt = 0 }
 
     const m = this.meta.get(key)
     const iso = new Date(now).toISOString()
     if (m) { m.hits++; m.lastSuccessAt = iso }
     else this.meta.set(key, { pollClass: 'normal', hits: 1, misses: 0, lastSuccessAt: iso })
+    metrics.emit('success', key)
   }
 
-  private onFailure(key: string): void {
+  private onFailure(key: string, is429 = false): void {
     const cb = this.getCircuit(key)
     const now = Date.now()
-    cb.failStreak++
-    cb.successStreak = 0
-    cb.lastFailureAt = now
+    cb.failStreak++; cb.successStreak = 0; cb.lastFailureAt = now
 
+    const wasOpen = cb.state === 'OPEN'
     if (cb.state === 'HALF_OPEN' || cb.failStreak >= CIRCUIT_FAIL_THRESHOLD) {
-      cb.state = 'OPEN'
-      cb.openedAt = now
+      cb.state = 'OPEN'; cb.openedAt = now
+      if (!wasOpen) metrics.emit('breaker:open', key, `failStreak=${cb.failStreak}`)
     }
 
     const bk = this.backoff.get(key) ?? { failStreak: 0, nextAllowedAt: 0 }
     bk.failStreak++
     bk.nextAllowedAt = now + computeBackoffMs(bk.failStreak)
     this.backoff.set(key, bk)
+
+    metrics.emit(is429 ? '429' : 'error', key, `failStreak=${cb.failStreak} backoffMs=${bk.nextAllowedAt - now}`)
 
     const m = this.meta.get(key)
     if (m) { m.misses++; m.lastFailureAt = new Date(now).toISOString() }
@@ -271,35 +270,51 @@ class RequestGateway {
     const bk = this.backoff.get(key)
     if (bk && bk.nextAllowedAt > Date.now()) {
       const cached = this.cacheGet<T>(key)
-      if (cached.hit) return { data: cached.data, stale: true, staleAgeMs: cached.ageMs, lastSuccessAt }
       const waitSec = Math.round((bk.nextAllowedAt - Date.now()) / 1000)
+      metrics.emit('retry', key, `backoff ${waitSec}s remaining`)
+      if (cached.hit) { metrics.emit('cache:stale', key); return { data: cached.data, stale: true, staleAgeMs: cached.ageMs, lastSuccessAt } }
       return { data: null, stale: false, error: `Backing off — retry in ${waitSec}s`, lastSuccessAt }
     }
 
     // ── Circuit breaker gate ────────────────────────────────────────────────
     if (this.isCircuitOpen(key, opts.tool)) {
       const cached = this.cacheGet<T>(key)
-      if (cached.hit) return { data: cached.data, stale: true, staleAgeMs: cached.ageMs, circuitOpen: true, lastSuccessAt }
+      if (cached.hit) { metrics.emit('cache:stale', key, 'circuit open'); return { data: cached.data, stale: true, staleAgeMs: cached.ageMs, circuitOpen: true, lastSuccessAt } }
       return { data: null, stale: false, error: 'Circuit OPEN — endpoint paused', circuitOpen: true, lastSuccessAt }
     }
 
     // ── Budget cap ──────────────────────────────────────────────────────────
     if (this.inFlightCount() >= MAX_CONCURRENT && !this.inflight.has(key)) {
+      metrics.emit('budget:reject', key, `in-flight=${this.inFlightCount()}/${MAX_CONCURRENT}`)
       const cached = this.cacheGet<T>(key)
-      if (cached.hit) return { data: cached.data, stale: true, staleAgeMs: cached.ageMs, lastSuccessAt }
+      if (cached.hit) { metrics.emit('cache:stale', key, 'budget'); return { data: cached.data, stale: true, staleAgeMs: cached.ageMs, lastSuccessAt } }
       return { data: null, stale: false, error: 'Request budget exceeded — try again shortly', lastSuccessAt }
     }
 
-    // ── Single-flight ───────────────────────────────────────────────────────
-    if (!this.inflight.has(key)) {
+    // ── Single-flight dedupe ─────────────────────────────────────────────────
+    const alreadyInFlight = this.inflight.has(key)
+    if (alreadyInFlight) {
+      metrics.emit('dedup', key, 'joined existing in-flight')
+    } else {
+      // Check fresh cache before hitting network
+      const freshCached = this.cacheGet<T>(key)
+      if (freshCached.hit && !freshCached.stale) {
+        metrics.emit('cache:hit', key, `age=${Math.round(freshCached.ageMs / 1000)}s`)
+        return { data: freshCached.data, stale: false, lastSuccessAt }
+      }
+      metrics.emit('cache:miss', key)
+
       const promise = factory()
         .then((data) => {
           this.cacheSet(key, data, cacheTtl)
+          const errInfo = (data as any)?.__429 // allow test injection
+          if (errInfo) { this.onFailure(key, true); return { data: null, ok: false as const, err: new Error('429') } }
           this.onSuccess(key)
           return { data, ok: true as const }
         })
         .catch((err: any) => {
-          this.onFailure(key)
+          const is429 = err?.status === 429 || /429|rate.?limit/i.test(err?.message ?? '')
+          this.onFailure(key, is429)
           return { data: null, ok: false as const, err }
         })
         .finally(() => this.inflight.delete(key))
@@ -312,9 +327,10 @@ class RequestGateway {
       return { data: result.data as T, stale: false, lastSuccessAt: this.meta.get(key)?.lastSuccessAt }
     }
 
-    // Failed — stale fallback
+    // Failed — stale fallback (never blank if cache exists)
     const cached = this.cacheGet<T>(key)
     if (cached.hit) {
+      metrics.emit('cache:stale', key, 'error fallback')
       return { data: cached.data, stale: true, staleAgeMs: cached.ageMs, error: result.err?.message, lastSuccessAt }
     }
 
@@ -408,8 +424,10 @@ class RequestGateway {
   reset(): void {
     this.cache.clear(); this.circuit.clear(); this.inflight.clear()
     this.backoff.clear(); this.debounce.clear(); this.meta.clear()
+    metrics.reset()
   }
 }
 
 // ── Singleton ──────────────────────────────────────────────────────────────────
 export const gateway = new RequestGateway()
+

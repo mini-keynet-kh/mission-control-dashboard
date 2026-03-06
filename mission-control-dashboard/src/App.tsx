@@ -12,6 +12,8 @@ import { deriveNotifications, buildManagerSummary } from './lib/notifications'
 import { createPollingState, nextPollInterval, POLL_NORMAL_MS, circuitSnapshot } from './lib/fetch-hardening'
 import { gateway } from './lib/gateway'
 import type { GatewaySnapshot } from './lib/gateway'
+import { metrics } from './lib/gateway-metrics'
+import type { GatewayMetrics } from './lib/gateway-metrics'
 import { runAllTests } from './lib/acceptance-tests'
 import type { TestResult } from './lib/acceptance-tests'
 import type { Activity, AgentDetail, AlertItem, AgentStatus, Blocker, DependencyEdge, DiscordSyncEvent, KPI, Milestone, PolicyCheck, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
@@ -130,6 +132,7 @@ export default function App() {
   const [staleData, setStaleData] = useState(false) // data served from cache
   const [circuitOpenCount, setCircuitOpenCount] = useState(0)
   const [gatewaySnap, setGatewaySnap] = useState<GatewaySnapshot | null>(null)
+  const [gatewayMetrics, setGatewayMetrics] = useState<GatewayMetrics | null>(null)
   const [testResults, setTestResults] = useState<TestResult[] | null>(null)
   const [testRunning, setTestRunning] = useState(false)
   const pollingState = useRef(createPollingState())
@@ -167,6 +170,7 @@ export default function App() {
         setStaleData(data.stale ?? false)
         setCircuitOpenCount(data.circuitOpenCount ?? 0)
         setGatewaySnap(gateway.snapshot())
+        setGatewayMetrics(metrics.compute())
         if (!data.stale) {
           setLastSuccess(new Date().toISOString())
           setError(null)
@@ -1443,6 +1447,60 @@ export default function App() {
               </div>
             </Panel>
 
+            {gatewayMetrics && (
+              <Panel title="📈 Gateway Observability — Live Metrics">
+                <div className="metrics-grid">
+                  <div className="metric-card">
+                    <div className="metric-value">{gatewayMetrics.reqPerMin}</div>
+                    <div className="metric-label">req / min</div>
+                  </div>
+                  <div className={`metric-card ${gatewayMetrics.count429 > 0 ? 'metric-warn' : ''}`}>
+                    <div className="metric-value">{gatewayMetrics.count429}</div>
+                    <div className="metric-label">429 total</div>
+                  </div>
+                  <div className={`metric-card ${gatewayMetrics.breakerOpens > 0 ? 'metric-danger' : ''}`}>
+                    <div className="metric-value">{gatewayMetrics.breakerOpens}</div>
+                    <div className="metric-label">breaker opens</div>
+                  </div>
+                  <div className={`metric-card ${gatewayMetrics.cacheHitRatio >= 70 ? 'metric-ok' : gatewayMetrics.cacheHitRatio >= 40 ? 'metric-warn' : 'metric-danger'}`}>
+                    <div className="metric-value">{gatewayMetrics.cacheHitRatio}%</div>
+                    <div className="metric-label">cache hit ratio</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="metric-value">{gatewayMetrics.dedupSaved}</div>
+                    <div className="metric-label">dedup saves</div>
+                  </div>
+                  <div className={`metric-card ${gatewayMetrics.budgetRejects > 0 ? 'metric-warn' : ''}`}>
+                    <div className="metric-value">{gatewayMetrics.budgetRejects}</div>
+                    <div className="metric-label">budget rejects</div>
+                  </div>
+                  <div className="metric-card metric-ok">
+                    <div className="metric-value">{gatewayMetrics.successCount}</div>
+                    <div className="metric-label">successes</div>
+                  </div>
+                  <div className={`metric-card ${gatewayMetrics.errorCount > 0 ? 'metric-danger' : ''}`}>
+                    <div className="metric-value">{gatewayMetrics.errorCount}</div>
+                    <div className="metric-label">errors</div>
+                  </div>
+                </div>
+                {gatewayMetrics.recentEvents.length > 0 && (
+                  <div style={{ marginTop: 12 }}>
+                    <div className="policy-cat-label">Recent structured log (last 20)</div>
+                    <ul className="tight event-log">
+                      {gatewayMetrics.recentEvents.map((e, i) => (
+                        <li key={i} className={`event-row event-${e.kind.replace(':', '-')}`}>
+                          <span className={`pill ${e.kind === '429' || e.kind.startsWith('breaker') ? 'danger' : e.kind === 'cache:stale' ? 'warning' : e.kind === 'success' || e.kind === 'cache:hit' ? 'ok' : 'info'}`}>{e.kind}</span>
+                          <span className="event-key">{e.key.replace('oc:', '').split(':')[0]}</span>
+                          {e.detail && <span className="event-detail">{e.detail}</span>}
+                          <em className="ts">{fmtAgo(new Date(e.ts).toISOString())}</em>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </Panel>
+            )}
+
             {gatewaySnap && (
               <Panel title={`🌐 Unified Request Gateway — ${gatewaySnap.status.toUpperCase()}`} right={
                 <span className={`pill ${gatewaySnap.status === 'healthy' ? 'ok' : gatewaySnap.status === 'recovering' ? 'warning' : 'danger'}`}>{gatewaySnap.status}</span>
@@ -1520,7 +1578,7 @@ export default function App() {
       rateLimited, rateLimitCooldown, lastSuccess,
       selectedAgent, agentDetail, agentDetailTab,
       dependencyGraph, policyChecks, policyFailCount,
-      gatewaySnap])
+      gatewaySnap, gatewayMetrics])
 
   return (
     <main className={`shell ${denseMode ? 'dense' : ''}`}>
