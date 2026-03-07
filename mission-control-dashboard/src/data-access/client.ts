@@ -556,6 +556,21 @@ function mapAgent(row: any): any {
   }
 }
 
+// Map from agent_sessions table (live OpenClaw sync)
+function mapAgentSession(row: any): any {
+  return {
+    id: row.id,
+    name: row.agent_id,
+    state: row.status ?? 'Idle',
+    queueDepth: row.metadata?.queueDepth ?? 0,
+    successRatePct: row.metadata?.successRate ?? 0,
+    heartbeatAt: row.last_active ?? row.created_at,
+    currentTask: row.current_task_id,
+    slaState: 'ok',
+    channelOwnership: [],
+  }
+}
+
 function mapTask(row: any): any {
   return {
     id: row.id,
@@ -634,21 +649,27 @@ class SupabaseDataSource implements DashboardDataSource {
   async listDashboardData(): Promise<DashboardData> {
     const sb = this.client
 
-    const [projectsRes, tasksRes, agentsRes, blockersRes, activitiesRes] = await Promise.all([
+    const [projectsRes, tasksRes, agentsRes, agentSessionsRes, blockersRes, activitiesRes] = await Promise.all([
       sb.from('projects').select('*').order('name'),
       sb.from('tasks').select('*').order('updated_at', { ascending: false }).limit(60),
       sb.from('agents').select('*').order('name'),
+      sb.from('agent_sessions').select('*').order('last_active', { ascending: false }),
       sb.from('blockers').select('*').order('created_at', { ascending: false }),
-      sb.from('activities').select('*').order('at', { ascending: false }).limit(100),
+      sb.from('activities').select('*').order('created_at', { ascending: false }).limit(100),
     ])
 
-    for (const result of [projectsRes, tasksRes, agentsRes, blockersRes, activitiesRes]) {
+    for (const result of [projectsRes, tasksRes, agentsRes, agentSessionsRes, blockersRes, activitiesRes]) {
       if (result.error) throw result.error
     }
 
     const projects = (projectsRes.data ?? []).map(mapProject)
     const tasks = (tasksRes.data ?? []).map(mapTask)
-    const agents = (agentsRes.data ?? []).map(mapAgent)
+    
+    // Merge agent_sessions (live) with agents (seed), preferring live data
+    const liveAgents = (agentSessionsRes.data ?? []).map(mapAgentSession)
+    const seedAgentsData = (agentsRes.data ?? []).map(mapAgent)
+    const mergedAgents = liveAgents.length > 0 ? liveAgents : seedAgentsData
+    
     const blockers = (blockersRes.data ?? []).map(mapBlocker)
     const activities = (activitiesRes.data ?? []).map(mapActivity)
     const openBlockerCount = blockers.filter((b: any) => !b.resolved).length
@@ -656,10 +677,10 @@ class SupabaseDataSource implements DashboardDataSource {
     return {
       projects,
       tasks,
-      agents: agents.length ? agents : seedAgents,  // fallback to seed if DB empty
+      agents: mergedAgents.length ? mergedAgents : seedAgents,
       blockers,
       activities,
-      kpis: seedKpis,  // KPIs computed client-side; no DB table needed
+      kpis: seedKpis,
       milestones: seedMilestones,
       portfolioHealth: computeHealth(projects, openBlockerCount, 0, 1, 1),
     }
