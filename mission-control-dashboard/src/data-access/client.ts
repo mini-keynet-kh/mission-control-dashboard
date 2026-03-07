@@ -618,7 +618,7 @@ function mapActivity(row: any): any {
     context: row.context ?? '',
     level: row.level ?? 'info',
     evidenceUrl: row.evidence_url,
-    at: row.at,
+    at: row.created_at ?? row.at,
   }
 }
 
