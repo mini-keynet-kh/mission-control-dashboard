@@ -23,6 +23,7 @@ import { metrics } from './lib/gateway-metrics'
 import type { GatewayMetrics } from './lib/gateway-metrics'
 import { runAllTests } from './lib/acceptance-tests'
 import type { TestResult } from './lib/acceptance-tests'
+import { useRealtime } from './hooks/useRealtime'
 import type { Activity, AgentDetail, AlertItem, AgentStatus, Blocker, DependencyEdge, DiscordSyncEvent, KPI, Milestone, PolicyCheck, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
 import { TASK_TRANSITIONS, TASK_STATUS_ORDER } from './models'
 
@@ -289,6 +290,29 @@ export default function App() {
     })
     return stop
   }, [])
+
+  // Item 5: Supabase Realtime — live updates from DB changes
+  const [realtimeEnabled, setRealtimeEnabled] = useState(true)
+  useRealtime(
+    ['projects', 'tasks', 'agents', 'activities'],
+    (e) => {
+      console.log('[Realtime]', e.table, e.event, e.payload?.id)
+      // Trigger a background refresh when data changes
+      // (debounced to avoid storm on bulk updates)
+      if (realtimeEnabled) {
+        setLastRefreshed((prev) => {
+          // Only refresh if it's been >5s since last refresh
+          const elapsed = Date.now() - new Date(prev).getTime()
+          if (elapsed > 5000) {
+            // Soft refresh: update the timestamp to trigger the polling effect
+            return new Date().toISOString()
+          }
+          return prev
+        })
+      }
+    },
+    realtimeEnabled
+  )
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1544,9 +1568,11 @@ export default function App() {
                 <li><label>Total sessions</label><span>{stats.totalSessions}</span></li>
                 <li><label>Agent sessions</label><span>{stats.agentSessions}</span></li>
                 <li><label>Discord sync</label><span className={`pill ${syncEnabled ? 'ok' : 'warning'}`}>{syncEnabled ? 'enabled' : 'disabled'}</span></li>
+                <li><label>Supabase Realtime</label><span className={`pill ${realtimeEnabled ? 'ok' : 'warning'}`}>{realtimeEnabled ? 'enabled' : 'disabled'}</span></li>
               </ul>
               <div className="row" style={{ marginTop: '1rem' }}>
                 <button onClick={() => setSyncEnabled((v) => !v)}>{syncEnabled ? 'Disable sync' : 'Enable sync'}</button>
+                <button onClick={() => setRealtimeEnabled((v) => !v)}>{realtimeEnabled ? 'Disable realtime' : 'Enable realtime'}</button>
               </div>
             </Panel>
 
