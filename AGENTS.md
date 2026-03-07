@@ -258,3 +258,11 @@ Template: `✅ DONE — @leng PASS: [brief summary]`
 Example: `✅ DONE — @leng PASS: Supabase wiring live`
 
 **WITHOUT leng PASS → DONE is INVALID → BLOCKED**
+
+**Step 3a — If leng PASS: Tag @tester for QA validation**
+**Step 3b — Await tester report**
+**Step 3c — If tester FAIL: Fix bugs, return to Step 1**
+**Step 3d — If tester PASS: Proceed to DONE**
+
+**DONE Template (UPDATED):**
+`✅ DONE — @leng PASS + @tester PASS: [feature summary]`

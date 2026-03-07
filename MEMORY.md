@@ -22,6 +22,11 @@
 - Fix: 3-step workflow (review request → await verdict → post DONE)
 - Enforcement: mini blocks DONE without PASS evidence
 
+## Workflow v2 — 2026-03-07
+- Added: tester agent for QA validation
+- Pipeline: coder → reviewer → tester → done
+- Requires both PASS before DONE
+
 ## Reporting Rules
 - Coding progress belongs in #coder.
 - Milestones belong in #resort-tracker.
