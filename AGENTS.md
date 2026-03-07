@@ -231,3 +231,30 @@ Mandatory behavior:
 5) Post consolidated progress checkpoints on normal cadence (<=15 min), not noisy per-retry chatter.
 6) Escalate BLOCKED only after retry budget exhaustion.
 7) If same thread is repeatedly unstable, rotate to a fresh Claude ACP session and continue from last checkpoint.
+
+### Review Gate Workflow (mandatory)
+
+**Step 1 — Request Review (checkpoint format):**
+- Post in #coder with @leng mention
+- Use [REVIEW_REQUEST] prefix
+- Include: commits, proof, risk notes
+- End with: "Verdict requested: PASS or CHANGES_REQUIRED"
+
+Example:
+```
+@leng [REVIEW_REQUEST] Supabase wiring complete
+Commits: `8a01954`, `89cb1cf`
+Proof: next build clean, REST API returns live data
+Risk: LOW (env var fallback for dev)
+Verdict requested: PASS or CHANGES_REQUIRED
+```
+
+**Step 2 — Await Verdict:**
+- If PASS → proceed to Step 3
+- If CHANGES_REQUIRED → fix items, re-request review
+
+**Step 3 — Post DONE (only after PASS):**
+Template: `✅ DONE — @leng PASS: [brief summary]`
+Example: `✅ DONE — @leng PASS: Supabase wiring live`
+
+**WITHOUT leng PASS → DONE is INVALID → BLOCKED**

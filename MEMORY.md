@@ -17,7 +17,13 @@
   4. Approval workflow hardening
   5. Chart/report layer + push architecture
 
+## Review Gate Fix — 2026-03-07
+- Problem: heng posted DONE without leng review
+- Fix: 3-step workflow (review request → await verdict → post DONE)
+- Enforcement: mini blocks DONE without PASS evidence
+
 ## Reporting Rules
 - Coding progress belongs in #coder.
 - Milestones belong in #resort-tracker.
 - No silent execution on long tasks.
+- **When BLOCKED: always mention @mini for orchestration on the issue.**
