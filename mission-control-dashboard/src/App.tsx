@@ -26,6 +26,7 @@ import type { TestResult } from './lib/acceptance-tests'
 import { useRealtime } from './hooks/useRealtime'
 import type { Activity, AgentDetail, AlertItem, AgentStatus, Blocker, DependencyEdge, DiscordSyncEvent, KPI, Milestone, PolicyCheck, PortfolioHealth, Project, ProofArtifact, ReviewRecord, Task, TaskStatus, TeamMember, TimelineEntry } from './models'
 import { TASK_TRANSITIONS, TASK_STATUS_ORDER } from './models'
+import { GatewaySettingsPanel } from './components/openclaw/GatewaySettingsPanel'
 
 const sections = ['Overview', 'Projects', 'Agents', 'Tasks', 'KPIs', 'Blockers', 'Activity Log', 'Timeline', 'Team Registry', 'Notifications', 'Dependencies', 'Policy', 'Settings'] as const
 type Section = (typeof sections)[number]
@@ -227,29 +228,11 @@ export default function App() {
     }
 
     load()
-    const schedule = () => {
-      // Use gateway's adaptive next poll interval for sessions_list (critical class)
-      const delay = gateway.nextPollMs('oc:sessions_list:{"kinds":["group","direct","other"],"limit":100,"messageLimit":1}', 'critical')
-      const clampedDelay = Math.max(10_000, Math.min(delay, 300_000))
-      setCountdown(Math.round(clampedDelay / 1000))
-      timerId = setTimeout(async () => {
-        if (!mounted) return
-        await load()
-        schedule()
-      }, clampedDelay)
-    }
-    schedule()
-    return () => { mounted = false; clearTimeout(timerId) }
+    // Auto-refresh disabled — data updates via manual refresh or Supabase Realtime only
+    return () => { mounted = false }
   }, [])
 
-  useEffect(() => {
-    if (!lastRefreshed && !rateLimited) return
-    const id = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - new Date(lastRefreshed).getTime()) / 1000)
-      setCountdown(Math.max(0, REFRESH_INTERVAL - elapsed))
-    }, 1000)
-    return () => clearInterval(id)
-  }, [lastRefreshed])
+  // Countdown timer disabled — no auto-refresh
 
   // Item 6: Reviewer poller — live verdict detection from #coder / #peer-review
   useEffect(() => {
@@ -1564,7 +1547,7 @@ export default function App() {
                 <li><label>Provider</label><span className="pill ok">{stats.provider}</span></li>
                 <li><label>Mode</label><span className="pill info">{stats.proxyMode ? 'proxy (secure)' : 'direct'}</span></li>
                 <li><label>Last refreshed</label><span>{lastRefreshed ? fmtTime(lastRefreshed) : '—'}</span></li>
-                <li><label>Next refresh</label><span className={`pill ${countdown < 5 ? 'warn' : 'info'}`}>{countdown}s</span></li>
+                <li><label>Refresh mode</label><span className="pill info">manual</span></li>
                 <li><label>Total sessions</label><span>{stats.totalSessions}</span></li>
                 <li><label>Agent sessions</label><span>{stats.agentSessions}</span></li>
                 <li><label>Discord sync</label><span className={`pill ${syncEnabled ? 'ok' : 'warning'}`}>{syncEnabled ? 'enabled' : 'disabled'}</span></li>
@@ -1575,6 +1558,8 @@ export default function App() {
                 <button onClick={() => setRealtimeEnabled((v) => !v)}>{realtimeEnabled ? 'Disable realtime' : 'Enable realtime'}</button>
               </div>
             </Panel>
+
+            <GatewaySettingsPanel />
 
             <Panel title="📡 Channel Mapping">
               <ul className="settings-list">
@@ -1627,7 +1612,7 @@ export default function App() {
                 <li><label>Stale cache active</label><span className={`pill ${staleData ? 'warning' : 'ok'}`}>{staleData ? 'yes' : 'no'}</span></li>
                 <li><label>Circuits open</label><span className={`pill ${circuitOpenCount > 0 ? 'warning' : 'ok'}`}>{circuitOpenCount}</span></li>
                 <li><label>Last success</label><span>{lastSuccess ? fmtTime(lastSuccess) : '—'}</span></li>
-                <li><label>Poll interval</label><span className="pill info">{countdown}s</span></li>
+                <li><label>Poll interval</label><span className="pill info">manual</span></li>
                 <li><label>Reporting cadence</label><span>≤15 min</span></li>
                 <li><label>Alert engine</label><span className="pill ok">active ({alerts.length} alerts)</span></li>
               </ul>
@@ -1797,7 +1782,7 @@ export default function App() {
             <span className={`refresh-dot ${loading ? 'pulse' : rateLimited ? 'warn' : ''}`} />
             {rateLimited
               ? <span className="rl-sidebar">Rate limited {rateLimitCooldown > 0 && <span className="cooldown-badge sm">{rateLimitCooldown}s</span>}</span>
-              : <span>{loading ? 'Refreshing…' : `Next in ${countdown}s`}</span>
+              : <span>{loading ? 'Refreshing…' : 'Manual refresh'}</span>
             }
           </div>
           {lastSuccess && <div className="last-refreshed">Last OK: {fmtAgo(lastSuccess)}</div>}

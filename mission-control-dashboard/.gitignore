@@ -1,6 +1,9 @@
 node_modules/
-dist/
 .next/
+.env
+.env.local
+.env.production
+.netlify/
+deno.lock
+*.tsbuildinfo
 .DS_Store
-*.env.local
-

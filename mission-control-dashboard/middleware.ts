@@ -1,22 +1,34 @@
 /**
- * middleware.ts — Auth guard for public exposure
- * Validates API key header or session cookie for API routes
- * Redirects to login for unauthenticated page requests
+ * middleware.ts — JWT-based auth guard
+ * Protects all routes except /login and /api/auth
+ * Validates JWT session cookie using `jose` (Edge Runtime compatible)
  */
-
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { jwtVerify } from 'jose'
 
-// Public paths that don't require auth
-const PUBLIC_PATHS = ['/login', '/api/auth']
+const JWT_SECRET = new TextEncoder().encode(
+  process.env.JWT_SECRET || process.env.DASHBOARD_SESSION_SECRET || 'mcd-dev-secret-change-me'
+)
 
-// API paths that require API key
-const PROTECTED_API = ['/api/agents', '/api/sync', '/api/dependencies']
+const SESSION_COOKIE = 'mcd-session'
 
-// Dashboard paths that require session
-const PROTECTED_PAGES = ['/']
+// Paths that don't require authentication
+const PUBLIC_PATHS = ['/login', '/api/auth', '/api/gateway', '/_next', '/favicon.ico']
 
-export function middleware(req: NextRequest) {
+async function isValidSession(token: string): Promise<boolean> {
+  try {
+    await jwtVerify(token, JWT_SECRET, {
+      issuer: 'mcd',
+      audience: 'mcd-dashboard',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl
 
   // Skip public paths
@@ -24,31 +36,38 @@ export function middleware(req: NextRequest) {
     return NextResponse.next()
   }
 
-  // API routes: check API key header
+  // Get session token
+  const token = req.cookies.get(SESSION_COOKIE)?.value
+
+  // API routes: require valid session or API key
   if (pathname.startsWith('/api/')) {
+    // Check API key header first
     const apiKey = req.headers.get('x-api-key')
     const validKey = process.env.DASHBOARD_API_KEY
-    
-    // If no key configured, allow (development mode)
-    if (!validKey) return NextResponse.next()
-    
-    // If protected API path, validate key
-    if (PROTECTED_API.some((p) => pathname.startsWith(p))) {
-      if (apiKey !== validKey) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
+    if (validKey && apiKey === validKey) {
+      return NextResponse.next()
     }
-    return NextResponse.next()
+
+    // Check JWT session
+    if (token && await isValidSession(token)) {
+      return NextResponse.next()
+    }
+
+    // Dev mode: no key configured = allow
+    if (!validKey && !process.env.JWT_SECRET && !process.env.DASHBOARD_SESSION_SECRET) {
+      return NextResponse.next()
+    }
+
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // Page routes: check session cookie
-  const session = req.cookies.get('mcd-session')
-  const validSession = process.env.DASHBOARD_SESSION_SECRET
-  
-  // If no secret configured, allow (development mode)
-  if (!validSession) return NextResponse.next()
-  
-  if (PROTECTED_PAGES.includes(pathname) && session?.value !== validSession) {
+  // Page routes: require valid JWT session
+  if (!token || !(await isValidSession(token))) {
+    // Dev mode: no secret configured = allow
+    if (!process.env.JWT_SECRET && !process.env.DASHBOARD_SESSION_SECRET) {
+      return NextResponse.next()
+    }
+
     return NextResponse.redirect(new URL('/login', req.url))
   }
 
