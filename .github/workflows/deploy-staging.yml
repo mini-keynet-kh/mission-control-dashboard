@@ -3,6 +3,13 @@ name: Deploy Staging
 on:
   push:
     branches: [main]
+    paths:
+      - 'mission-control-dashboard/**'
+      - '.github/workflows/deploy-staging.yml'
+
+defaults:
+  run:
+    working-directory: mission-control-dashboard
 
 jobs:
   deploy:
@@ -18,6 +25,7 @@ jobs:
         with:
           node-version: 20
           cache: npm
+          cache-dependency-path: mission-control-dashboard/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -34,7 +42,7 @@ jobs:
       - name: Deploy to Netlify
         uses: nwtgck/actions-netlify@v3
         with:
-          publish-dir: .next
+          publish-dir: mission-control-dashboard/.next
           production-deploy: true
           github-token: ${{ secrets.GITHUB_TOKEN }}
           deploy-message: "Staging deploy from ${{ github.sha }}"
