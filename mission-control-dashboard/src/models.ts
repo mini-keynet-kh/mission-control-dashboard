@@ -1,4 +1,4 @@
-export type ProjectStatus = 'On Track' | 'At Risk' | 'Blocked' | 'Active' | 'Paused' | 'Done'
+export type ProjectStatus = 'On Track' | 'At Risk' | 'Blocked' | 'Active' | 'Paused' | 'Done' | 'Archived'
 
 // P2: Full state-driven workflow
 export type TaskStatus =
@@ -10,6 +10,7 @@ export type TaskStatus =
   | 'Approved'
   | 'Done'
   | 'Blocked'
+  | 'Archived'
 
 export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3'
 export type BlockerAge = 'fresh' | 'warning' | 'critical'
@@ -26,6 +27,7 @@ export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   'Approved':    ['Done'],                               // only valid final path; guarded by PASS verdict
   'Done':        [],
   'Blocked':     ['In Progress', 'Backlog'],
+  'Archived':    [],
 }
 
 /** Tasks that require a reviewer PASS verdict before final transition */
@@ -120,6 +122,8 @@ export interface Project {
   lastUpdatedAt?: string
   openBlockers?: number
   channelId?: string
+  isUserManaged?: boolean
+  description?: string
 }
 
 export interface Task {
@@ -148,6 +152,11 @@ export interface Task {
   // Item 6: review channel tracking
   reviewRequestMessageId?: string   // Discord msg id of the [REVIEW_REQUEST] post
   reviewRequestChannel?: string     // channel where review was posted
+  // Task integration: source tracking & delegation
+  source?: 'discord' | 'ui'        // where the task was created
+  sourceMessageId?: string          // Discord message ID that spawned this task
+  sourceChannelId?: string          // Discord channel ID
+  delegatedTo?: string[]            // agent names this task was delegated to
 }
 
 export interface AgentStatus {
@@ -188,6 +197,7 @@ export interface Activity {
   level: 'info' | 'warn' | 'error'
   projectId?: string
   evidenceUrl?: string
+  source?: string  // e.g. '#coder', 'dm:main', 'session:build-forge', 'tg:...'
 }
 
 export interface KPI {
